@@ -102,6 +102,36 @@ class Band:
         t = s.t(d)
         return s.noise(len(t)) * (.35 + .65 * np.abs(np.sin(2 * np.pi * 7.5 * t + s.r.random() * 3))) * np.sin(np.pi * t / d) ** .5
 
+    def pop(s, k):
+        t, f0 = s.t(.09), (620, 740, 680, 830)[k % 4]
+        return np.sin(2 * np.pi * f0 * (t + .012 * (1 - np.exp(-t * 90)))) * np.exp(-t * 62) * np.minimum(t / .002, 1)
+
+    # small sounds that go with something seen: `late` seconds into the scene that starts at beat b
+    def hit(s, kind, b, late):
+        def sweep(d, lo, hi):
+            n = int(d * SR)
+            x, u = s.noise(n), np.linspace(0, 1, n)
+            low, high = (sosfilt(butter(2, f, btype="band", fs=SR, output="sos"), x) for f in ((lo, lo * 2.2), (hi, hi * 2.2)))
+            return (low * (1 - u) + high * u) * np.sin(np.pi * u) ** 1.5
+        if kind in ("whoosh", "swish"):
+            s.put(sweep(.34 if kind == "whoosh" else .8, 350, 1800), b, .16 if kind == "whoosh" else .3, 0, .2, late=late)
+        elif kind == "close":
+            s.put(s.clarinet(70, .5, slide=9, vib=0), b, .07, 0, .3, late=late)
+        elif kind == "boing":
+            t = s.t(.5)
+            s.put(np.sin(2 * np.pi * np.cumsum(230 + 190 * t + 26 * np.sin(2 * np.pi * 17 * t)) / SR) * np.exp(-t * 8) * np.minimum(t / .004, 1), b, .13, .1, .25, late=late)
+        elif kind == "plink":
+            s.put(s.toy(86, .7), b, .06, .2, .4, late=late)
+            s.put(s.toy(91, .9), b, .06, .2, .4, late=late + .13)
+        elif kind == "grumble":
+            t = s.t(.55)
+            s.put(np.sign(np.sin(2 * np.pi * (74 + 9 * np.sin(2 * np.pi * 6 * t)) * t)) * .5 * np.sin(np.pi * t / .55) ** .7, b, .05, .3, .15, late=late)
+        elif kind == "scratch":
+            for k in range(3):
+                s.put(s.pen(.13), b, .13, -.1, .1, late=late + k * .16)
+        elif kind == "poof":
+            s.put(s.brush(.25, 16), b, .16, 0, .2, late=late)
+
     # sound effects
     def effect(s, kind, b):
         if kind in ("thud", "crash"):
@@ -213,8 +243,12 @@ def compose(lines, seed, out):
                 s.put(s.clarinet(77, 1.0, slide=-4), at + body, .08, .18, .4)
                 s.put(s.toy(89, 1.6), at + body, .11, .3, .6)
         s.effect(l.get("sound", "none"), at)
-        for p in l.get("pen", [.05]):
+        for p in l.get("pen", []):
             s.put(s.pen(.33), at, .10, -.05, .12, late=p)
+        for k, p in enumerate(l.get("pops", [])):                                         # a soft tock as each word lands
+            s.put(s.pop(k), at, .085, -.15 + .3 * (k % 2), .12, late=p)
+        for t, kind in l.get("hits", []):
+            s.hit(kind, at, t)
         at, turn = at + n, turn + n // 2
 
     room = lambda: sosfilt(butter(1, 4200, fs=SR, output="sos"), s.r.normal(0, 1, int(2.6 * SR)) * np.exp(-np.arange(int(2.6 * SR)) / SR * 2.5))

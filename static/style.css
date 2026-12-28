@@ -131,6 +131,7 @@ label.mini{display:flex;gap:6px;align-items:center;margin:0;font-weight:400;font
 label.mini select{width:auto;padding:3px 6px;font-size:13.5px}
 
 /* 3. images */
+.clipnote{flex-basis:100%}
 .sheet .tag{position:absolute;top:8px;right:8px;background:var(--wrong);color:#fff;font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px}
 
 /* 4. video */

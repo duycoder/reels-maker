@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -15,8 +16,11 @@ from pathlib import Path
 import cv2
 from flask import Flask, abort, jsonify, request, send_file
 
+import desklog
 import film
+import flow
 import makers
+import puppet
 import styles
 import tune
 import web_ai
@@ -51,6 +55,70 @@ def problem(e):
     return jsonify(error=str(e), blocked=e.blocked), 400
 
 
+# ---------- the log in the window ----------
+ACTIONS = dict(
+    open_browser="Open {site} to sign in", new_style="New style", put_style="Edit style {sid}", delete_style="Delete style {sid}", add_sample="Add samples to style {sid}",
+    remove_sample="Remove {name} from style {sid}", analyze_style="Analyse style {sid}", new_reel="New reel", put_reel="Save changes", delete_reel="Delete the reel",
+    story="Write the story", previous="Switch to the earlier version", review="Review the story", draw="Draw picture {n}", clean="Remove marker from picture {n}",
+    reword="Reword scene {n}", animate="Animate picture {n} with Flow", still="Go back to the still picture {n}", add_file="Add a file to line {n}", make_film="Make the video", prompt="Copy the prompt of picture {n}", put_settings="Save settings",
+    check="Check the connections")
+opened = dict(reel="")
+
+
+def action():
+    v = request.view_args or {}
+    return ACTIONS.get(request.endpoint, f"{request.method} {request.path}").format(**{**v, "n": v.get("i", 0) + 1})
+
+
+def short(v):
+    v = " ".join(str(v).split())
+    return f"“{v[:80]}{'…' if len(v) > 80 else ''}”"
+
+
+def details(b):
+    """What a save changed, in words."""
+    if not isinstance(b, dict):
+        return ""
+    out = [f"{k} = {short(v)}" for k, v in b.items() if k != "lines"]
+    out += [f"line {int(i) + 1} {k} = {short(v)}" for i, l in (b.get("lines") or {}).items() for k, v in l.items()]
+    return ", ".join(out)
+
+
+@app.after_request
+def log_action(resp):
+    """One line for each thing done in the page. Reading and polling stay quiet; background work logs itself in start()."""
+    who, e = (request.view_args or {}).get("rid"), request.endpoint
+    if resp.status_code >= 400:
+        if request.path.startswith("/api/"):
+            why = (resp.get_json(silent=True) or {}).get("error") if resp.is_json else resp.status
+            desklog.say(f"{action()}: NOT DONE, {why}", who)
+    elif e == "get_reel" and opened["reel"] != who:
+        opened["reel"] = who
+        desklog.say("Open the reel", who)
+    elif e == "video" and "download" in request.args:
+        desklog.say("Download the video", who)
+    elif e in ("put_reel", "put_style", "new_reel", "new_style"):
+        desklog.say(f"{action()}: {details(request.get_json(silent=True)) or 'empty'}", who)
+    elif e == "add_file":
+        desklog.say(f"{action()}: {request.files['file'].filename}", who)
+    elif e == "prompt" or request.method != "GET" and e != "put_settings" and "job" not in ((resp.get_json(silent=True) or {}) if resp.is_json else {}):
+        desklog.say(action(), who)
+    return resp
+
+
+class Job(dict):
+    """Background work. Each new progress text is also logged."""
+
+    def __setitem__(self, k, v):
+        if k == "text" and v and v != self.get("text"):
+            desklog.say(v)
+        super().__setitem__(k, v)
+
+    def update(self, *a, **kw):
+        for k, v in dict(*a, **kw).items():
+            self[k] = v
+
+
 # ---------- files ----------
 def write(path, text):
     tmp = Path(str(path) + ".new")
@@ -60,7 +128,7 @@ def write(path, text):
 
 def settings():
     s = dict(gemini_key="", gemini_model="", picture_size="1K", draw_with="web", write_with="web", review_with="claude", claude_model="opus", clean_with="auto", page_name="Quiet Fuel",
-             web_mode="", video_prompt=makers.VIDEO_PROMPT, **{f"{site}_{k}": "" for site in web_ai.SITES for k in BROWSER_KEYS})
+             web_mode="", flow_dir="", video_prompt=makers.VIDEO_PROMPT, **{f"{site}_{k}": "" for site in web_ai.SITES for k in BROWSER_KEYS})
     if SETTINGS.exists():
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
         for old, new in (("browser_path", "gemini_browser_path"), ("cdp_port", "gemini_cdp_port")):     # from before ChatGPT got its own browser
@@ -68,6 +136,8 @@ def settings():
                 saved[new] = saved[old]
         s.update(saved)
     s["gemini_key"] = s["gemini_key"] or os.environ.get("GEMINI_API_KEY", "")
+    if "Show each frame full-screen" in s["video_prompt"]:                # the old default, from when Claude only showed the pictures one after another
+        s["video_prompt"] = ""
     s["video_prompt"] = s["video_prompt"].strip() or makers.VIDEO_PROMPT
     return s
 
@@ -77,11 +147,11 @@ def cleaner(s):
     return s["clean_with"] if s["clean_with"] in ("codex", "web") else "codex" if makers.codex_bin() else "web"
 
 
-def asker(s, log=lambda t: None):
-    """Who writes: ChatGPT on the web, or Codex."""
+def asker(s, log=lambda t: None, chat=None):
+    """Who writes: ChatGPT on the web, or Codex. chat: the chat on the web to go on in (see web_ai.ask)."""
     if s["write_with"] == "codex":
         return makers.ask
-    return lambda prompt, schema, search=False, timeout=900: makers.ask_web(lambda text: web_ai.ask("chatgpt", text, [], s, log, timeout), prompt, schema, search)
+    return lambda prompt, schema, search=False, timeout=900: makers.ask_web(lambda text: web_ai.ask("chatgpt", text, [], s, log, timeout, chat), prompt, schema, search)
 
 
 def reviewer(s, log=lambda t: None):
@@ -105,6 +175,9 @@ def run_review(rid, j, earlier=None):
     except Problem as e:
         got = dict(error=str(e), stale=False)
     got["by"] = by
+    desklog.say(f"{by}'s review FAILED: {got['error']}" if got.get("error") else f"{by} gave it {got['score']}/10: {got['summary']}")
+    for x in got.get("problems", []):
+        desklog.say(f"  problem in {'line ' + str(x['line']) if x['line'] else 'the whole story'}: {x['problem']}")
     save(rid, lambda r: r.update(review=got))
 
 
@@ -145,9 +218,15 @@ def stamp(p):
 def view(rid):
     f = folder(rid)
     r = film.load(f)
+    beat, beats = film.timing(r)
     for i, l in enumerate(r["lines"]):
+        l["lasts"] = round(beat * beats[i], 1)
         l["has"] = stamp(film.clip_path(f, i) or film.picture_path(f, i))
-        l["clip"] = bool(film.clip_path(f, i))
+        l["clip"], l["still"] = stamp(film.clip_path(f, i)), bool(film.picture_path(f, i))
+        note = l.get("clip_note") or {}
+        l["clip_note"] = note.get("text", "") if l["clip"] and note.get("clip") == l["clip"] else ""      # only about the clip that is there now
+        if l["clip"] and (clip := film.clip_seconds(str(film.clip_path(f, i)), l["clip"])) < .75 * l["lasts"]:
+            l["clip_note"] = f"This clip is {clip:.0f} s and the scene now lasts {l['lasts']:.0f} s, so it will play in slow motion. Animate it again?"
         l["marked"] = bool(l.get("marked")) and bool(l["has"]) and not l["clip"]
     if not r.get("style"):
         r["style"] = styles.default_id() if r["lines"] else ""          # reels made before the style library
@@ -159,23 +238,33 @@ def view(rid):
 
 # ---------- background work ----------
 def start(rid, what, work):
+    title = f"{rid} · {action()}" if rid != "_styles" else action()
     with lock:
         for k, j in jobs.items():
             if j["reel"] == rid and j["what"] == what and j["state"] == "running":
+                desklog.say("Already running", title)
                 return jsonify(job=k)
         k = uuid.uuid4().hex
-        jobs[k] = dict(reel=rid, what=what, state="running", done=0, total=0, text="", began=time.time())
+        jobs[k] = Job(reel=rid, what=what, state="running", done=0, total=0, text="", began=time.time())
 
     def run():
-        j = jobs[k]
+        j, began = jobs[k], time.time()
+        desklog.tag(title)
+        desklog.say("Started")
+
+        def failed(text, blocked):
+            desklog.say(f"FAILED after {time.time() - began:.0f} s: {text}")
+            dict.update(j, state="failed", text=text, blocked=blocked)          # already logged
+
         try:
             work(j)
+            desklog.say(f"Done in {time.time() - began:.0f} s")
             j["state"] = "done"
         except Problem as e:
-            j.update(state="failed", text=str(e), blocked=e.blocked)
+            failed(str(e), e.blocked)
         except Exception as e:
             app.logger.exception("work failed")
-            j.update(state="failed", text=f"Something broke: {e}", blocked=False)
+            failed(f"Something broke: {e}", False)
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify(job=k)
@@ -204,13 +293,18 @@ def put_settings():
     b = request.get_json()
     with lock:
         s = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
-        keys = ("gemini_model", "picture_size", "draw_with", "write_with", "review_with", "claude_model", "clean_with", "page_name", "web_mode", "video_prompt") + tuple(f"{site}_{k}" for site in web_ai.SITES for k in BROWSER_KEYS)
+        keys = ("gemini_model", "picture_size", "draw_with", "write_with", "review_with", "claude_model", "clean_with", "page_name", "web_mode", "video_prompt", "flow_dir") + tuple(f"{site}_{k}" for site in web_ai.SITES for k in BROWSER_KEYS)
         s.update({k: str(b[k]).strip() for k in keys if k in b})
         if b.get("gemini_key"):
             s["gemini_key"] = b["gemini_key"].strip()
         if b.get("forget_key"):
             s["gemini_key"] = ""
+        old = settings()
         write(SETTINGS, json.dumps(s, ensure_ascii=False, indent=1))
+        new = settings()
+    # the key itself is never logged
+    changed = ["gemini_key (hidden)" if k == "gemini_key" else f"{k} = {short(new[k])}" for k in new if new[k] != old.get(k)]
+    desklog.say("Save settings: " + (", ".join(changed) or "nothing changed"))
     return jsonify(public_settings())
 
 
@@ -223,7 +317,10 @@ def check():
             g = dict(ok=False, models=[], text="The key works, but it has no picture model. Turn on billing in Google AI Studio.")
     except Problem as e:
         g = dict(ok=False, models=[], text=str(e))
-    return jsonify(codex=makers.codex_status(), gemini=g, web={k: web_ai.status(s, k) for k in web_ai.SITES}, claude=makers.claude_status())
+    got = dict(codex=makers.codex_status(), gemini=g, web={k: web_ai.status(s, k) for k in web_ai.SITES}, claude=makers.claude_status(), flow=flow.status(s))
+    for name, x in (("Gemini web", got["web"]["gemini"]), ("ChatGPT web", got["web"]["chatgpt"]), ("Claude Code", got["claude"]), ("Codex", got["codex"]), ("Google Flow", got["flow"]), ("Gemini key", g)):
+        desklog.say(f"Check {name}: {'OK' if x['ok'] else 'not ready'}, {x.get('text') or 'ready'}")
+    return jsonify(got)
 
 
 @app.post("/api/browser/<site>")
@@ -381,9 +478,11 @@ def put_reel(rid):
             r["review"]["stale"] = True                                   # the editor read an older version
         for k, v in (b.get("lines") or {}).items():
             l = r["lines"][int(k)]
-            for name, allowed in (("text", None), ("picture", None), ("motion", film.MOTIONS), ("mood", tune.MOODS), ("sound", tune.SOUNDS)):
+            for name, allowed in (("text", None), ("picture", None), ("action", None), ("motion", film.MOTIONS), ("mood", tune.MOODS), ("sound", tune.SOUNDS)):
                 if name in v and (allowed is None or v[name] in allowed):
                     l[name] = v[name]
+            if "seconds" in v:                                                # 0: as long as the caption needs
+                l["seconds"] = int(v["seconds"]) if str(v["seconds"]) in map(str, film.LENGTHS) else 0
     save(rid, change)
     return jsonify(view(rid))
 
@@ -408,17 +507,32 @@ def story(rid):
         r = film.load(folder(rid))
         if not r["quote"].strip():
             raise Problem("Type the quote first.")
-        s = makers.write_story(r["quote"], r.get("idea", ""), r if r["lines"] else None, note, style_of(r), asker(settings(), lambda t: j.update(text=t)))
+        chat = story_chat(r)
+        s = makers.write_story(r["quote"], r.get("idea", ""), r if r["lines"] else None, note, style_of(r), asker(settings(), lambda t: j.update(text=t), chat), chat)
+        if r["lines"]:
+            chat["comments"] = (chat["comments"] + [(note or "It isn't convincing. Try a different idea.").split("\nHOW TO FIX")[0][:2000]])[-6:]
+
+        desklog.say(f"Story written: “{s['title']}”, {len(s['lines'])} lines")
+        for n, l in enumerate(s["lines"], 1):
+            desklog.say(f"  {n}. {l['text']}")
 
         earlier = r.get("review") if b.get("fix") else None
 
         def change(r):
             if r["lines"]:                                                  # one step back stays possible
                 r["previous"] = {k: r[k] for k in STORY_KEYS + ("review",) if k in r}
+            r["chat"] = chat
             swap_story(rid, r, dict({k: s[k] for k in ("title", "characters", "credit", "post", "checks", "lines")}, summary=s["idea"]))
         save(rid, change)
         run_review(rid, j, earlier)
     return start(rid, "story", work)
+
+
+def story_chat(r):
+    """The ChatGPT chat that wrote this story, so a fix keeps its context. Another quote starts over; another art style needs a new chat."""
+    old, style = r.get("chat") or {}, makers.style_words(style_of(r))
+    same = bool(r["lines"]) and old.get("quote") == r["quote"]
+    return dict(url=old.get("url", "") if same and old.get("style") == style else "", quote=r["quote"], style=style, comments=list(old.get("comments", [])) if same else [])
 
 
 STORY_KEYS = ("title", "characters", "credit", "post", "checks", "lines", "summary")
@@ -455,9 +569,9 @@ def review(rid):
     return start(rid, "story", lambda j: run_review(rid, j, rv if rv and not rv.get("stale") else None))
 
 
-def set_aside(f, i):
+def set_aside(f, i, clip_only=False):
     """Move a replaced picture to old/ instead of deleting it."""
-    for p in (film.picture_path(f, i), film.clip_path(f, i)):
+    for p in (None if clip_only else film.picture_path(f, i), film.clip_path(f, i)):
         if p:
             (f / "old").mkdir(exist_ok=True)
             p.replace(f / "old" / f"{i + 1}-{int(time.time() * 1000)}{p.suffix}")
@@ -487,6 +601,20 @@ def keep_picture(rid, i, data, marked=False):
         ok, png = cv2.imencode(".png", im)
         (f / f"{i + 1}.png").write_bytes(png.tobytes())
         save(rid, lambda r: r["lines"][i].update(marked=marked))
+    desklog.say(f"Saved picture {i + 1}: {im.shape[1]} × {im.shape[0]}, {f / f'{i + 1}.png'}", rid)
+
+
+def keep_clip(f, i, data):
+    """Save a clip for a line. Its picture stays: the clip is used instead of it."""
+    tmp = f / f"{i + 1}.incoming.mp4"
+    tmp.write_bytes(data)
+    if not cv2.VideoCapture(str(tmp)).read()[0]:
+        tmp.unlink(missing_ok=True)
+        raise Problem("Can't play that clip. Use an MP4.")
+    with lock:
+        if film.clip_path(f, i):
+            set_aside(f, i, clip_only=True)
+        os.replace(tmp, f / f"{i + 1}.mp4")
 
 
 def line_number(rid, i):
@@ -505,6 +633,7 @@ def draw(rid, i):
         r = film.load(f)
         names, paths = references(f, i, r)
         prompt = makers.picture_prompt(r, i, style_of(r), names)
+        desklog.say(f"Drawing with {dict(web='Gemini web', codex='Codex').get(who, 'the Gemini key')}, reference pictures: {', '.join(names) or 'none'}")
         if who == "web":
             keep_picture(rid, i, web_ai.image("gemini", DRAW_HEAD + prompt, paths, s, lambda t: j.update(text=t)), marked=True)
         elif who == "codex":
@@ -540,8 +669,63 @@ def reword(rid, i):
     def work(j):
         r = film.load(folder(rid))
         new = makers.reword(r["lines"][i]["picture"], r.get("characters", ""), asker(settings(), lambda t: j.update(text=t)))
-        save(rid, lambda r: r["lines"][i].update(picture=new))
+        save(rid, lambda r: r["lines"][i].update(picture=new, action=""))
+        desklog.say(f"New scene: {new}")
     return start(rid, f"draw{i}", work)
+
+
+@app.post("/api/reels/<rid>/lines/<int:i>/animate")
+def animate(rid, i):
+    """The picture becomes a moving clip. What happens in it is the line's `action`; Claude writes it if it's empty."""
+    line_number(rid, i)
+    if not film.picture_path(folder(rid), i):
+        raise Problem("Draw this picture first.")
+
+    def work(j):
+        f, s = folder(rid), settings()
+        r = film.load(f)
+        action = (r["lines"][i].get("action") or "").strip()
+        beat, beats = film.timing(r)
+        scene = beat * beats[i]
+        if not action:
+            j["text"] = "Claude is deciding what happens"
+            action = makers.action(r, i, scene, lambda p, schema: makers.ask_claude(p, schema, s["claude_model"]))
+            save(rid, lambda r: r["lines"][i].update(action=action))
+        with tempfile.TemporaryDirectory(prefix="reel-") as d:
+            p = Path(d) / f"{rid}-{i + 1}-{stamp(film.picture_path(f, i)) % 10 ** 8}.png"       # Flow knows an upload by its name
+            cv2.imwrite(str(p), film.to_page(film.read_image(film.picture_path(f, i))))
+            data = flow.clip(s, p, action, scene, r.get("flow_project", ""), lambda t: j.update(text=t),
+                             lambda project: save(rid, lambda r: r.update(flow_project=project)))
+        j["text"], note = "Claude is checking the clip", ""
+        try:
+            data, note = flow.trim(data, scene, lambda sheet, n: makers.check_clip(
+                sheet, n, action, lambda p, schema: makers.ask_claude(p, schema, s["claude_model"], pictures=[sheet])))
+        except Exception as e:                                                                  # the clip is paid for: keep it, checked or not
+            desklog.say(f"The clip wasn't checked: {e}")
+        keep_clip(f, i, data)
+        save(rid, lambda r: r["lines"][i].update(clip_note=dict(clip=stamp(film.clip_path(f, i)), text=note)))
+        desklog.say(f"Saved clip {i + 1}: {len(data) / 1e6:.1f} MB. {note}".strip())
+    return start(rid, f"draw{i}", work)
+
+
+@app.post("/api/reels/<rid>/lines/<int:i>/still")
+def still(rid, i):
+    """Put the clip aside; the picture is used again."""
+    line_number(rid, i)
+    f = folder(rid)
+    if not film.picture_path(f, i):
+        raise Problem("This line has no picture, only the clip.")
+    with lock:
+        if film.clip_path(f, i):
+            set_aside(f, i, clip_only=True)
+    return jsonify(view(rid))
+
+
+@app.get("/api/reels/<rid>/lines/<int:i>/clip.mp4")
+def clip(rid, i):
+    line_number(rid, i)
+    p = film.clip_path(folder(rid), i)
+    return send_file(p, conditional=True) if p else abort(404)
 
 
 @app.get("/api/reels/<rid>/lines/<int:i>/prompt")
@@ -558,17 +742,7 @@ def add_file(rid, i):
     line_number(rid, i)
     up = request.files.get("file") or abort(400)
     if (up.mimetype or "").startswith("video/") or up.filename.lower().endswith((".mp4", ".mov", ".webm")):
-        f = folder(rid)
-        tmp = f / f"{i + 1}.incoming.mp4"
-        up.save(tmp)
-        ok = cv2.VideoCapture(str(tmp)).read()[0]
-        if not ok:
-            tmp.unlink(missing_ok=True)
-            raise Problem("Can't play that clip. Use an MP4.")
-        with lock:
-            if film.clip_path(f, i):
-                set_aside(f, i)
-            os.replace(tmp, f / f"{i + 1}.mp4")
+        keep_clip(folder(rid), i, up.read())
     else:
         keep_picture(rid, i, up.read())
     return jsonify(view(rid))
@@ -596,36 +770,81 @@ def make_film(rid):
         raise Problem("These lines still need a picture: " + ", ".join(missing))
 
     def work(j):
-        j.update(text="Getting the frames and music ready for Claude", began=time.time())
-        work_dir = brief(f)
-        before = stamp(f / "reel.mp4")
-        said = makers.make_video_claude(work_dir, settings()["video_prompt"].replace("{page_name}", r.get("page_name", "")), [f, HERE / "fonts"],
-                                        lambda t: j.update(text="Claude: " + t))
-        if stamp(f / "reel.mp4") <= before:
-            raise Problem("Claude finished but didn't save reel.mp4. It said: " + (said or "nothing")[:300])
+        j.update(text="Getting the pictures ready for Claude", began=time.time())
+        direct(f, brief(f), r, lambda t: j.update(text=t))
+        render(f, lambda t: j.update(text=t))
+        desklog.say(f"Video saved: {f / 'reel.mp4'}, {(f / 'reel.mp4').stat().st_size / 1e6:.1f} MB")
     return start(rid, "film", work)
 
 
+def direct(f, work_dir, r, say):
+    """Claude decides what moves. Up to three work side by side, each on a few scenes in a row."""
+    check, n = f'"{Path(sys.executable).as_posix()}" "{(HERE / "puppet.py").as_posix()}" "{f.as_posix()}"', len(r["lines"])
+    many = min(3, n) if any(not film.clip_path(f, i) for i in range(n)) else 1        # around clips there is little to do, and one head keeps the whole in view
+    cuts = [round(n * k / many) for k in range(many + 1)]
+    groups = [list(range(a + 1, b + 1)) for a, b in zip(cuts, cuts[1:])]
+    ask, wrong, who = settings()["video_prompt"], [], desklog.current()
+
+    def one(scenes):
+        name = f"Claude, scene {scenes[0]}" + (f" to {scenes[-1]}" if len(scenes) > 1 else "")
+        try:
+            desklog.tag(who)
+            makers.direct_claude(work_dir, makers.video_prompt(ask, check, scenes, r.get("page_name", "")), [f], lambda t: say(f"{name}: {t}"))
+            say(f"{name}: finished")
+        except Exception as e:
+            wrong.append(e)
+            say(f"{name}: stopped. {e}")
+    crew = [threading.Thread(target=one, args=(g,), daemon=True) for g in groups]
+    for t in crew:
+        t.start()
+    for t in crew:
+        t.join()
+    missing = [k for k in range(1, n + 1) if not (work_dir / "acting" / f"{k}.json").exists()]
+    if missing and len(missing) < n:
+        one(missing)
+    if len(missing) == n:
+        raise wrong[0] if wrong else Problem("Claude finished but didn't write any acting. Try again.")
+
+
+def render(f, say):
+    """Render in a process of its own: it uses several cores and leaves nothing behind in the app."""
+    p = subprocess.Popen([sys.executable, str(HERE / "film.py"), str(f), "--acting"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", cwd=HERE)
+    last, error = "", ""
+    for line in p.stdout:
+        last = line.strip() or last
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        error = e.get("error") or error
+        if e.get("what"):
+            say(e["what"])
+    if p.wait():
+        raise Problem("The video couldn't be drawn: " + (error or last)[:300])
+
+
 def brief(f):
-    """What Claude gets: captioned frames, the clean pictures, the music timed to the scenes, and brief.json."""
-    reel = film.load(f)
-    d = f / "claude-video"
-    (d / "frames").mkdir(parents=True, exist_ok=True)
+    """What Claude gets: the pictures with a grid, and brief.json. It writes acting/1.json, acting/2.json... next to them."""
+    reel, d = film.load(f), f / "claude-video"
+    for old in ("frames", "look", "check"):                              # this app's own, from an earlier video
+        shutil.rmtree(d / old, ignore_errors=True)
+    d.mkdir(exist_ok=True)
+    if (d / "acting").exists():                                          # kept, in case the earlier one was better
+        shutil.rmtree(d / "acting-before", ignore_errors=True)
+        os.replace(d / "acting", d / "acting-before")
+    (d / "acting").mkdir()
     beat, beats = film.timing(reel)
-    scenes, pens, at = [], [], 0.0
+    scenes, at = [], 0.0
     for i, (line, k) in enumerate(zip(reel["lines"], beats)):
-        sc = film.Scene(f, reel, i)
-        pens.append([c["at"] for c in sc.cap["lines"]])
-        cv2.imwrite(str(d / "frames" / f"{i + 1}.png"), sc.still())
-        pic, clip = film.picture_path(f, i), film.clip_path(f, i)
-        scenes.append(dict(frame=f"frames/{i + 1}.png", picture=f"../{pic.name}" if pic else None, clip=f"../{clip.name}" if clip else None,
-                           caption=line["text"], start=round(at, 3), seconds=round(k * beat, 3), movement=line.get("motion", "still"), mood=line.get("mood", "")))
-        at += k * beat
-    tune.compose([dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pen=p) for k, l, p in zip(beats, reel["lines"], pens)],
-                 reel.get("seed", 1), str(d / "music.wav"))
-    fonts = {p.stem: str(p) for p in (HERE / "fonts").glob("*.ttf")}
-    write(d / "brief.json", json.dumps(dict(title=reel.get("title", ""), page_name=reel.get("page_name", ""), size=[film.W, film.H], fps=film.FPS,
-                                             seconds=round(at, 3), music="music.wav", fonts=fonts, scenes=scenes), ensure_ascii=False, indent=1))
+        sc, sec = film.Scene(f, reel, i), k * beat
+        words = [[w["text"], round(w["at"], 2)] for w in sc.words(sec).words]
+        scenes.append(dict(scene=i + 1, look=f"look/{i + 1}.png", caption=line["text"], picture_shows=line.get("picture", ""), seconds=round(sec, 2), mood=line.get("mood", ""), words=words))
+        if sc.clip:
+            scenes[-1].update(clip=True, note=puppet.CLIP_NOTE)
+        at += sec
+    puppet.main([str(f), "look"])
+    write(d / "brief.json", json.dumps(dict(title=reel.get("title", ""), quote=reel.get("quote", ""), characters=reel.get("characters", ""), page=[film.W, film.H], seconds=round(at, 2), scenes=scenes),
+                                       ensure_ascii=False, indent=1))
     return d
 
 
@@ -642,7 +861,8 @@ def home():
 
 if __name__ == "__main__":
     REELS.mkdir(exist_ok=True)
-    print(f"\n  Reel desk is running at http://localhost:{PORT}\n  Keep this window open. Close it to stop.\n")
+    desklog.start()
+    print(f"\n  Reel desk is running at http://localhost:{PORT}\n  Keep this window open. Close it to stop.\n  Everything the app does is logged below.\n", flush=True)
     if "--no-browser" not in sys.argv:
         threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
     import logging

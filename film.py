@@ -1,8 +1,8 @@
 """Turns a reel folder (reel.json + pictures) into preview frames and the final MP4.
 
-Run directly to render:  python film.py reels/<id>
+Run directly to render:  python film.py reels/<id> [--acting]     (--acting: move the parts as claude-video/acting/ says)
 """
-import json, math, os, re, shutil, subprocess, sys
+import functools, json, math, os, re, shutil, subprocess, sys
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-import tune
+import puppet, tune
 
 HERE = Path(__file__).resolve().parent
 W, H, FPS = 1080, 1920, 30
@@ -51,16 +51,27 @@ def sentences(text):
     return out
 
 
+LENGTHS = (4, 6, 8)                                    # seconds a scene can last; Google Flow makes clips of the same lengths
+
+
+def length(line, last=False):
+    """How long a scene lasts: what was chosen for it, else time to read the caption and then to look at the picture."""
+    if line.get("seconds") in LENGTHS:
+        return line["seconds"]
+    need = 2.6 + 0.4 * len(line["text"].split()) + 0.8 * (len(sentences(line["text"])) - 1)
+    return 8 if last else next((s for s in LENGTHS if need <= s + .3), 8)
+
+
 def timing(reel):
-    """Beat length in seconds, and for each line how many beats it stays up."""
-    b = tune.beat_length(reel.get("seed", 1))
-    beats = []
-    n = len(reel["lines"])
-    for i, line in enumerate(reel["lines"]):
-        words = len(line["text"].split())
-        k = max(4, 2 * round((1.3 + 0.33 * words) / b / 2))
-        beats.append(max(k, 8) if i == n - 1 else min(k, 10))
-    return b, beats
+    """Beat length in seconds, and for each line how many beats it stays up. The music needs an even number."""
+    b, n = tune.beat_length(reel.get("seed", 1)), len(reel["lines"])
+    return b, [2 * math.ceil((length(line, i == n - 1) / b - .4) / 2) for i, line in enumerate(reel["lines"])]
+
+
+@functools.lru_cache(512)
+def clip_seconds(path, stamp):
+    c = cv2.VideoCapture(path)
+    return c.get(cv2.CAP_PROP_FRAME_COUNT) / (c.get(cv2.CAP_PROP_FPS) or 24)
 
 
 # ---------- pictures ----------
@@ -246,8 +257,8 @@ def layout(text, ink):
         a, b = max(0, int(yy - size * .85)), min(H, int(yy + size * .85))
         im = Image.new("L", (W, b - a), 0)
         ImageDraw.Draw(im).text((cx, yy - a), l, font=font, fill=255, anchor="mm", stroke_width=max(1, size // 60))
-        out.append(dict(x0=cx - wid / 2 - 16, x1=cx + wid / 2 + 16, y0=a, y1=b, mask=np.asarray(im, np.float32) / 255, at=t))
-    return dict(lines=out, strip=strip, bottom=int(y + (len(lines) - .3) * size * 1.12))
+        out.append(dict(x0=cx - wid / 2 - 16, x1=cx + wid / 2 + 16, y0=a, y1=b, mask=np.asarray(im, np.float32) / 255, at=t, text=l, sentence=si, y=yy))
+    return dict(lines=out, strip=strip, size=size, bottom=int(y + (len(lines) - .3) * size * 1.12))
 
 
 def write_on(frame, cap, t, X, Y):
@@ -280,8 +291,35 @@ def ss(a, b, v):
     return u * u * (3 - 2 * u)
 
 
+IN = dict(cut=0, whip=.45, iris=.75)                    # seconds a change of scene takes on either side of the cut
+
+
+def change(f, how, t, left):
+    """A frame just after a cut (t seconds in) or just before one (`left` seconds to go)."""
+    if how["how"] == "cut":
+        return f
+    u = min(1.0, max(0.0, (t if left is None else left) / max(IN[how["how"]], 1e-6)))         # 0 at the cut, 1 when it is over
+    if how["how"] == "whip":
+        go = (1 - u) ** 3
+        dx, blur = (1 if left is None else -1) * W * go, int(190 * (1 - u) ** 2)
+        f = cv2.warpAffine(f, np.float32([[1, 0, dx], [0, 1, 0]]), (W, H), borderMode=cv2.BORDER_CONSTANT, borderValue=[float(v) for v in np.median(f[:40].reshape(-1, 3), 0)])
+        return cv2.blur(f, (blur, 1)) if blur > 1 else f
+    x, y = how["at"] if left is not None else (W / 2, H * .62)
+    r = u * u * (3 - 2 * u) * 1500 * (1 if u > .12 else 0)
+    a = np.linspace(0, PI2, 90, endpoint=False)
+    hole = np.zeros((H, W), np.uint8)
+    if r > 2:
+        rim = r * (1 + .012 * np.sin(a * 7) + .008 * np.sin(a * 13 + 1))
+        cv2.fillPoly(hole, [np.round(np.stack([x + np.cos(a) * rim, y + np.sin(a) * rim], 1) * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)
+    k = (hole.astype(np.float32) / 255)[..., None]
+    return (f * k + np.float32(puppet.INK) * (1 - k)).astype(np.uint8)
+
+
 class Scene:
-    def __init__(self, folder, reel, i):
+    """One line of the reel. `acting` (from puppet.read) moves the drawing's parts;
+    without it the whole picture moves a little."""
+    def __init__(self, folder, reel, i, acting=None, enter=None):
+        self.enter = enter                                            # the "leave" of the scene before this one
         self.i, self.last = i, i == len(reel["lines"]) - 1
         self.line, self.name = reel["lines"][i], reel.get("page_name", "")
         self.clip = clip_path(folder, i)
@@ -304,15 +342,33 @@ class Scene:
         if self.coloured and self.grey_rest and not self.last:
             im = to_ink(im, self.tint)
         self.im, self.ink = im, ink_map(im)
+        if self.clip:                                                 # the caption has to stay clear of everything that happens
+            for later in self.moments():
+                self.ink = self.ink | ink_map(later)
         self.cap = layout(self.line["text"], self.ink)
         if self.cap["strip"]:
             self.im = self.clear_strip(im)
-        self.sat = sat
+        self.sat, self.acting, self.painter = sat, acting, None
+        self.puppet = puppet.Puppet(self.im, self.ink, acting, grey=self.grey_rest and not self.last) if acting and not self.clip else None
 
-    def clear_strip(self, im):
+    def moments(self, n=7):
+        """Some pages from all through the clip."""
+        cap = cv2.VideoCapture(str(self.clip))
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        for k in range(1, n + 1):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, total * k // n - 1))
+            ok, got = cap.read()
+            if ok:
+                yield to_page(got, self.page)
+        cap.release()
+
+    def words(self, seconds):
+        return puppet.Words(self.cap, pen_font(self.line["text"], self.cap["size"]), (self.acting or {}).get("words") or puppet.PLAIN, seconds, keep=self.last)
+
+    def clear_strip(self, im, much=1.0):
         paper = np.float32(np.median(im[:60].reshape(-1, 3), 0))
         y = np.arange(H, dtype=np.float32)
-        a = (1 - ss(self.cap["bottom"] + 10, self.cap["bottom"] + 130, y))[:, None, None] * .93
+        a = (1 - ss(self.cap["bottom"] + 10, self.cap["bottom"] + 130, y))[:, None, None] * .93 * much
         return (im * (1 - a) + paper * a).astype(np.uint8)
 
     def still(self):
@@ -320,12 +376,26 @@ class Scene:
         return page_name(write_on(self.im.copy(), self.cap, 99, X, Y), self.name)
 
     def frames(self, n):
+        if self.clip:
+            yield from self.clip_frames(n)
+            return
+        for k in range(n):
+            yield self.at(k / FPS, n / FPS)
+
+    def at(self, t, seconds):
+        """The finished frame at time t of a scene that lasts `seconds`."""
+        if self.clip:
+            if not self.painter or self.painter[0] != seconds:
+                self.painter = (seconds, self.around(seconds))
+            return self.painter[1](self.clip_page(t, seconds), t)
+        if not self.painter or self.painter[0] != seconds:
+            self.painter = (seconds, self.paint(seconds))
+        return self.painter[1](t)
+
+    def paint(self, seconds):
         rng = np.random.default_rng(self.i + 3)
         Y, X = np.mgrid[0:H, 0:W].astype(np.float32)
         noise = lambda s: cv2.resize(rng.normal(0, 1, (H // s + 2, W // s + 2)).astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
-        if self.clip:
-            yield from self.clip_frames(n, X, Y)
-            return
         boil = [(noise(60) * .75 + noise(18) * .35, noise(60) * .75 + noise(18) * .35) for _ in range(4)]
         ys = np.flatnonzero(self.ink[SAFE_TOP:].sum(1) > 3) + SAFE_TOP
         top, bot = (int(ys[0]), int(ys[-1])) if len(ys) else (900, 1700)
@@ -341,22 +411,24 @@ class Scene:
         if colour_in:
             grey, edge = to_ink(self.im, self.tint), noise(90) * 60 + noise(26) * 22 + noise(8) * 7
             f = self.im.astype(np.int16)
-            yellow = (f[..., 2] > 170) & (f[..., 1] > 130) & (f[..., 0] < 130)          # start from the sun if there is one
+            yellow = (f[..., 2] > 170) & (f[..., 1] > 130) & (f[..., 0] < 130)              # start from the sun if there is one
             pick = yellow if yellow.sum() > 1500 else self.sat > 75
             py, px = np.nonzero(pick)
             dist = np.hypot(X - np.median(px), Y - np.median(py))
             far = float(dist.max())
-        move = self.line.get("motion", "breathe")
-        for k in range(n):
-            t, u = k / FPS, k / max(1, n - 1)
-            f = self.im
-            if colour_in:
+        move = "still" if self.puppet else self.line.get("motion", "breathe")
+        words = self.words(seconds)
+
+        def frame(t):
+            f = self.puppet.frame(t) if self.puppet else self.im
+            if colour_in and t < 2.3:
                 r = (1 - (1 - min(1, max(0, (t - .5) / 1.6))) ** 2) * (far + 260) - 140
-                m = np.clip((r + edge - dist) / 90, 0, 1)[..., None]
-                f = (grey * (1 - m) + self.im * m).astype(np.uint8)
-            z = z0 + (z1 - z0) * u
-            bx, by = boil[(k // 4) % 4]
-            cx, cy = fx * W, fy * H
+                m = np.clip((r + edge - dist) / 90, 0, 1).astype(np.float32)
+                f = cv2.blendLinear(f, to_ink(f, self.tint) if self.puppet else grey, m, 1 - m)
+            z, cx, cy = z0 + (z1 - z0) * t / seconds, fx * W, fy * H
+            if self.puppet:
+                z, cx, cy = self.puppet.view(t)
+            bx, by = boil[int(t * FPS / 4 + 1e-6) % 4]
             dx = dy = 0.0
             if move == "wobble":
                 dx, dy = 15 * math.sin(PI2 * t * .95), 0
@@ -368,29 +440,67 @@ class Scene:
                 dx, dy = 3.5 * math.sin(PI2 * t * 2.5), 10 * abs(math.sin(PI2 * t * 2.5))
             elif move == "breathe":
                 dy = 5 * math.sin(PI2 * t * .42)
-            f = cv2.remap(f, (X - cx) / z + cx + bx - w * dx, (Y - cy) / z + cy + by - w * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            yield page_name(write_on(f, self.cap, t, X, Y), self.name)
+            mx, my = (X - cx) * (1 / z) + (bx + cx), (Y - cy) * (1 / z) + (by + cy)
+            f = cv2.remap(f, mx - w * dx if dx else mx, my - w * dy if dy else my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            return words.draw(page_name(f, self.name), t)
+        return frame
 
-    def clip_frames(self, n, X, Y):
+    def clip_frames(self, n):
+        draw = self.around(n / FPS)
         cap = cv2.VideoCapture(str(self.clip))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 24
-        total = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-        speed = min(1.0, total / fps / (n / FPS))                      # a short clip is slowed, a long one is cut
         have, frame = -1, None
         for k in range(n):
-            want = min(total - 1, int(k / FPS * speed * fps))
+            want = self.clip_place(cap, k / FPS, n / FPS)
             while have < want:
                 ok, got = cap.read()
                 if not ok:
                     break
                 have, frame = have + 1, got
-            f = to_page(frame, self.page)
-            if self.coloured and self.grey_rest and not self.last:
-                f = to_ink(f, self.tint)
+            yield draw(self.clip_ink(frame), k / FPS)
+        cap.release()
+
+    @staticmethod
+    def clip_place(cap, t, seconds):
+        """Which frame of the clip shows at time t. It is fitted to the scene; a much longer clip is cut instead."""
+        fps, total = cap.get(cv2.CAP_PROP_FPS) or 24, max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        speed = total / fps / seconds
+        return min(total - 1, int(t * (speed if speed <= 1.3 else 1.0) * fps))
+
+    def clip_ink(self, frame):
+        f = to_page(frame, self.page)
+        return to_ink(f, self.tint) if self.grey_rest and not self.last else f      # also when colour only turns up later in the clip
+
+    def clip_page(self, t, seconds):
+        cap = cv2.VideoCapture(str(self.clip))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, self.clip_place(cap, t, seconds))
+        ok, got = cap.read()
+        cap.release()
+        return self.clip_ink(got) if ok else self.im
+
+    def around(self, seconds):
+        """What is added to a clip: ink effects, the camera, the caption and the way in and out."""
+        words, plan = self.words(seconds), self.acting or {}
+        effects, cam, low = plan.get("effects", []), plan.get("camera", []), self.cap["bottom"]
+        tall = self.ink[SAFE_TOP:low].sum() > 400                       # the caption stands beside the drawing: hardly any room to move in
+        leave, enter = plan.get("leave"), self.enter
+
+        def frame(f, t):
+            f = f.copy()
+            for n, e in enumerate(effects):
+                puppet.draw_effect(f, e, t, n, self.grey_rest and not self.last)
+            z, x, y = puppet.camera_at(cam, t, (W / 2, H * .62))
+            z = min(z, 1.05) if tall else z
+            if z > 1.001:
+                f = cv2.warpAffine(f, np.float32([[z, 0, x - z * x], [0, z, y - z * y]]), (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
             if self.cap["strip"]:
                 f = self.clear_strip(f)
-            yield page_name(write_on(f.copy(), self.cap, k / FPS, X, Y), self.name)
-        cap.release()
+            elif z > 1.001 and not tall:
+                f = self.clear_strip(f, float(ss(1.0, 1.06, z)))
+            f = words.draw(page_name(f, self.name), t)
+            if enter and t < IN[enter["how"]]:
+                return change(f, enter, t, None)
+            return change(f, leave, None, seconds - t) if leave and not self.last and seconds - t < IN[leave["how"]] else f
+        return frame
 
 
 # ---------- whole film ----------
@@ -403,11 +513,11 @@ def ffmpeg():
 
 
 def _scene(job):
-    folder, i, n = job
+    folder, i, n, acting, enter = job
     cv2.setNumThreads(1)
     folder = Path(folder)
     out, tmp = folder / "work" / f"{i}.mp4", folder / "work" / f"{i}.part.mp4"
-    s = Scene(folder, load(folder), i)
+    s = Scene(folder, load(folder), i, acting, enter)
     p = subprocess.Popen([ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
                           "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-maxrate", "16M", "-bufsize", "24M",
                           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-threads", "1", str(tmp)], stdin=subprocess.PIPE)
@@ -420,7 +530,22 @@ def _scene(job):
     return i
 
 
-def render(folder, report=lambda done, total, what: None):
+HITS = dict(dirt="scratch", exclaim="boing", surprise="boing", question="plink", scribble="grumble", puff="poof")
+
+
+def hits(acting, seconds, last):
+    """The small sounds that go with what Claude planned: (second, which)."""
+    a = acting or {}
+    out = [(e["t"], HITS[e["kind"]]) for e in a.get("effects", []) if e["kind"] in HITS and e["t"] < seconds]
+    out += [(y["t"] - .12, "whoosh") for x, y in zip(a.get("camera", []), a.get("camera", [])[1:]) if y["ease"] == "snap" and abs(y["zoom"] - x["zoom"]) > .05]
+    how = (a.get("leave") or {}).get("how")
+    if how in ("whip", "iris") and not last:
+        out.append((seconds - IN[how], "swish" if how == "whip" else "close"))
+    return [(max(0.0, t), k) for t, k in out]
+
+
+def render(folder, report=lambda done, total, what: None, acting=None):
+    """`acting`: one entry per line from puppet.read, or None where the picture moves as a whole."""
     folder = Path(folder).resolve()
     reel = load(folder)
     work = folder / "work"
@@ -433,13 +558,14 @@ def render(folder, report=lambda done, total, what: None):
         acc += k
         cuts.append(round(acc * b * FPS))
     report(0, total, "Composing the music")
-    pens = [[c["at"] for c in Scene(folder, reel, i).cap["lines"]] for i in range(n)]     # also checks every picture first
-    tune.compose([dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pen=p)
-                  for k, l, p in zip(beats, reel["lines"], pens)], reel.get("seed", 1), str(work / "music.wav"))
+    acting = acting or [None] * n
+    pops = [Scene(folder, reel, i, acting[i]).words(beats[i] * b).times() for i in range(n)]     # also checks every picture first
+    tune.compose([dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pops=p, hits=hits(a, k * b, i == n - 1))
+                  for i, (k, l, p, a) in enumerate(zip(beats, reel["lines"], pops, acting))], reel.get("seed", 1), str(work / "music.wav"))
     report(1, total, "Drawing the scenes")
-    jobs = [(str(folder), i, cuts[i + 1] - cuts[i]) for i in range(n)]
+    jobs = [(str(folder), i, cuts[i + 1] - cuts[i], acting[i], (acting[i - 1] or {}).get("leave") if i else None) for i in range(n)]
     # fresh workers, not copies of this process: a copy made after reading a clip can freeze
-    with get_context("spawn").Pool(max(1, min(4, (os.cpu_count() or 2) - (1 if (os.cpu_count() or 2) > 2 else 0)))) as pool:
+    with get_context("spawn").Pool(max(1, min(6, (os.cpu_count() or 2) // 2))) as pool:
         for d, _ in enumerate(pool.imap_unordered(_scene, jobs), 1):
             report(1 + d, total, f"Drawing the scenes, {d} of {n} done")
     (work / "list.txt").write_text("".join(f"file '{i}.mp4'\n" for i in range(n)), encoding="utf-8")
@@ -454,11 +580,29 @@ def render(folder, report=lambda done, total, what: None):
     return folder / "reel.mp4"
 
 
+def read_acting(folder, note=lambda text: None):
+    """What Claude wrote for every line; None where a scene can't be used, so one mistake doesn't cost the whole video."""
+    reel, broken, acting = load(folder), [], []
+    for i in range(len(reel["lines"])):
+        try:
+            acting.append(puppet.read(folder, i + 1))
+            Scene(folder, reel, i, acting[i])
+        except puppet.ActingError as e:
+            broken.append(str(e) if str(e).startswith("scene") else f"scene {i + 1}: {e}")
+            acting[i:] = [None]
+    for b in broken:
+        note(f"Only a simple movement here: {b}")
+    if not any(acting):
+        raise puppet.ActingError("no scene has a usable acting plan. " + "; ".join(broken)[:400])
+    return acting
+
+
 if __name__ == "__main__":
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8")
     try:
-        render(sys.argv[1], lambda d, t, w: print(json.dumps(dict(done=d, total=t, what=w)), flush=True))
+        say = lambda d, t, w: print(json.dumps(dict(done=d, total=t, what=w)), flush=True)
+        render(sys.argv[1], say, read_acting(sys.argv[1], lambda text: say(0, 1, text)) if "--acting" in sys.argv else None)
     except Exception as e:
         print(json.dumps(dict(error=str(e) or type(e).__name__)), flush=True)
         sys.exit(1)

@@ -78,19 +78,23 @@ def codex(where, picture):
     return runnable(p)
 
 
-def claude(where, video):
-    """An executable that behaves like `claude -p`: checks the brief, says what it does, saves ../reel.mp4."""
+def claude(where):
+    """An executable that behaves like `claude -p`: checks the brief, says what it does, writes the acting of its scenes."""
     p = Path(where) / "claude"
     p.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
-        import sys, json, shutil, pathlib
+        import sys, json, pathlib, re
         if "--version" in sys.argv: print("9.9 (Claude Code)"); sys.exit(0)
         prompt = sys.stdin.read()
-        assert "brief.json" in prompt
+        assert "brief.json" in prompt and "puppet.py" in prompt and "{{" + "guide}}" not in prompt and '"outline"' in prompt
         b = json.load(open("brief.json", encoding="utf-8"))
-        assert b["scenes"] and pathlib.Path("music.wav").exists() and pathlib.Path(b["scenes"][0]["frame"]).exists()
-        print(json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Skill", input=dict(skill="remotion-best-practices"))]))))
-        shutil.copy({str(video)!r}, "../reel.mp4")
-        print(json.dumps(dict(type="result", subtype="success", is_error=False, result="Saved ../reel.mp4")))
+        assert b["scenes"] and all(pathlib.Path(s["look"]).exists() and s["words"] for s in b["scenes"])
+        print(json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read", input=dict(file_path="brief.json"))]))))
+        part = dict(name="all", outline=[[200, 900], [880, 900], [880, 1500], [200, 1500]], pivot=[540, 1500], sway=[dict(turn=5, every=1)])
+        mine = re.search(r"Do only scenes? ([0-9, ]+)", prompt).group(1).split(", ")
+        assert len(mine) == 3, mine
+        for n in mine:
+            json.dump(dict(parts=[dict(part, on="nobody") if n == "2" else part]), open(f"acting/{{n}}.json", "w"))
+        print(json.dumps(dict(type="result", subtype="success", is_error=False, result="ready")))
         """), encoding="utf-8")
     return runnable(p)

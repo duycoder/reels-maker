@@ -7,11 +7,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import desklog
 import film
+import puppet
 import tune
 
 GEMINI = os.environ.get("REEL_GEMINI_URL", "https://generativelanguage.googleapis.com").rstrip("/")
@@ -23,6 +26,10 @@ class Problem(Exception):
     def __init__(self, text, blocked=False):
         super().__init__(text)
         self.blocked = blocked
+
+
+class ChatGone(Problem):
+    """The earlier chat on the web can't be opened any more."""
 
 
 # ---------- Codex ----------
@@ -48,7 +55,8 @@ def _codex(prompt, workdir, args, optional, timeout):
     exe = codex_bin()
     if not exe:
         raise Problem("Codex isn't installed. Run `npm install -g @openai/codex`, then `codex login`.")
-    optional = list(optional)
+    optional, began = list(optional), time.time()
+    desklog.say(f"Codex: started, prompt of {len(prompt)} characters")
     while True:
         # the prompt goes through stdin, so nothing typed in the app ever becomes part of a command
         cmd = [exe, "exec", *args, *[x for o in optional for x in o], "--skip-git-repo-check", "--sandbox", "read-only", "-C", str(workdir), "--json", "-"]
@@ -82,6 +90,7 @@ def _codex(prompt, workdir, args, optional, timeout):
         if "login" in low or "logged" in low or "401" in low or "auth" in low:
             raise Problem("Codex isn't signed in. Run `codex login` in a terminal and choose ChatGPT.")
         raise Problem("Codex stopped: " + why[:300])
+    desklog.say(f"Codex: finished in {time.time() - began:.0f} s")
     return thread
 
 
@@ -185,23 +194,64 @@ def no_caption(picture):
     return re.sub(r"\s{2,}", " ", CAPTION.sub("", picture)).strip()
 
 
-def write_story(quote, idea="", current=None, note="", style=None, ask=ask):
+def style_words(style):
+    return (style.get("name", "") + ": " + style.get("prompt", "").strip()[:1500] +
+            ("\nWhen you describe the pictures:\n" + style["notes"].strip() if style.get("notes", "").strip() else ""))
+
+
+def as_it_is(current):
+    """The story in the app now, for the writer."""
+    return json.dumps(dict({k: current.get(k) for k in ("title", "characters", "lines", "credit", "post", "checks")}, idea=current.get("summary", "")), ensure_ascii=False)
+
+
+ONE_LINE = "If the comment is about one line, keep the others as they are unless they no longer fit. If it is about the whole story, start again from a new idea."
+
+
+def go_on(quote, idea, current, note):
+    """The next message in the chat that wrote the story: ChatGPT still has the rules, the art style, its reasons and every earlier comment."""
+    return "\n\n".join([
+        "Let's go on with this story. Everything above still counts: the rules, the art style, your reasons and my earlier comments.",
+        "THE QUOTE\n" + quote, *(["WHAT THE PAGE OWNER WANTS\n" + idea] if idea else []),
+        "THE STORY AS IT IS NOW\nI may have edited it, or gone back to an earlier version, since your last answer. Work from exactly this version, also where it differs from what you wrote.\n" + as_it_is(current),
+        "MY COMMENT ON IT\n" + (note or "It isn't convincing. Try an idea you haven't used in this chat yet.") + "\n" + ONE_LINE,
+        "BEFORE YOU ANSWER\n- Look back at the earlier comments: don't bring back a problem that was already solved, or an idea that was already turned down.\n"
+        "- Do your strict editor check again on the new version.\n- Keep the facts you already checked. Search the web only for new ones.\n- Answer with the whole story, not only the changed lines."])
+
+
+def write_story(quote, idea="", current=None, note="", style=None, ask=ask, chat=None):
+    """chat: a dict shared with `ask`. With a "url", ChatGPT goes on in that chat. "comments" are the earlier comments, for when it can't."""
+    s = None
+    if chat and chat.get("url") and current:
+        try:
+            s = ask(go_on(quote, idea, current, note), STORY)
+        except ChatGone:
+            desklog.say("The earlier chat is gone, so ChatGPT starts a new one with the story and the earlier comments")
+            chat["url"] = ""
+    return fit_story(s or ask(whole_question(quote, idea, current, note, style, (chat or {}).get("comments")), STORY, search=True))
+
+
+def whole_question(quote, idea, current, note, style, comments):
     p = [RULES]
     if style:
-        p.append("THE ART STYLE\n" + style.get("name", "") + ": " + style.get("prompt", "").strip()[:1500] +
-                 ("\nWhen you describe the pictures:\n" + style["notes"].strip() if style.get("notes", "").strip() else ""))
+        p.append("THE ART STYLE\n" + style_words(style))
     p += ["", "THE QUOTE\n" + quote]
     if idea:
         p.append("WHAT THE PAGE OWNER WANTS\n" + idea)
     if current:
-        p.append("THE CURRENT VERSION\n" + json.dumps({k: current.get(k) for k in ("title", "characters", "lines")}, ensure_ascii=False))
+        if comments:
+            p.append("EARLIER COMMENTS, OLDEST FIRST\nThese were about earlier versions. Don't bring back what they complained about.\n" + "\n\n".join(f"{n}. {c}" for n, c in enumerate(comments, 1)))
+        p.append("THE CURRENT VERSION\n" + as_it_is(current))
         p.append("THE PAGE OWNER'S COMMENT ON IT\n" + (note or "It isn't convincing. Try a different idea.") +
-                 "\nIf the comment is about one line, keep the others as they are unless they no longer fit. If it is about the whole story, start again from a new idea.")
-    s = ask("\n\n".join(p), STORY, search=True)
+                 "\n" + ONE_LINE)
+    return "\n\n".join(p)
+
+
+def fit_story(s):
+    """An answer from the web page isn't held to the shape, so make it fit."""
     s["lines"] = [l for l in s.get("lines", []) if isinstance(l, dict) and str(l.get("text", "")).strip()][:12]          # the rules ask for 4 to 10
     if len(s["lines"]) < 4:
         raise Problem("ChatGPT sent back too few lines. Try again.")
-    for l in s["lines"]:                     # an answer from the web page isn't held to the shape, so make it fit
+    for l in s["lines"]:
         l["text"], l["picture"] = str(l["text"]).strip(), no_caption(str(l.get("picture", "")))
         for k, allowed in (("motion", film.MOTIONS), ("mood", tune.MOODS), ("sound", tune.SOUNDS)):
             if l.get(k) not in allowed:
@@ -373,6 +423,7 @@ PREFER = ["gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-nano-banan
 def _gemini(path, key, body=None, timeout=240):
     if not key:
         raise Problem("Add your Gemini key in Settings first.")
+    desklog.say(f"Gemini key: {'POST' if body else 'GET'} {path.split('?')[0]}")
     req = urllib.request.Request(GEMINI + path, method="POST" if body else "GET", data=json.dumps(body).encode() if body else None,
                                  headers={"x-goog-api-key": key, "Content-Type": "application/json"})
     try:
@@ -475,14 +526,70 @@ def draw_codex(prompt, refs):
     raise Problem("Codex finished without making a picture. Your plan may not include it, or it refused the description.", blocked=True)
 
 
-# ---------- the video, by Claude Code and a skill ----------
-VIDEO_PROMPT = """Use your Remotion skills (start with the remotion-best-practices skill) to make a vertical 1080x1920, 30 fps MP4 reel from the files in this folder.
-- brief.json lists the scenes in order. For each: frame (the picture with its caption and the page name already drawn on it, ready to use), picture (the same picture without text), caption, start and seconds, and a movement word (still, breathe, wobble, hop, shake, laugh). A scene with a clip uses that MP4 instead of a picture.
-- Show each frame full-screen for exactly its seconds, so the video matches the music. Give it a small movement that fits its word. Use quick, simple cuts or short cross-fades.
-- Use music.wav as the whole soundtrack. It is already timed to the scenes.
-- Build the project inside the subfolder project/ of this folder. Install what it needs there.
-- Save the finished video as ../reel.mp4 (the reel's folder), replacing an old one.
-Work without asking questions. When you're done, answer with one line saying where the video is."""
+# ---------- what happens in a clip ----------
+def action(reel, i, seconds, ask):
+    """Two or three sentences for the video model: what moves in picture i."""
+    lines = "\n".join(f"{k}. \"{l['text']}\" Picture: {l['picture']}" for k, l in enumerate(reel["lines"], 1))
+    return ask(f"""A short cartoon reel tells this story, one picture per line:
+{lines}
+Characters: {reel.get('characters', '')}
+
+A video model will bring picture {i + 1} to life as a clip of about {seconds:.0f} seconds that starts exactly on that picture. Write what happens in the clip, in short plain sentences of present tense, at most {60 if seconds < 5.2 else 80} words.
+- {"One clear action that acts out" if seconds < 5.2 else "One clear action in two steps, first the cause and then the result, that acts out"} line {i + 1} and continues from the pose in the picture, plus the reaction of the other character. It must be readable without the caption.
+- People need time to understand it. In the first {2 if seconds > 5.2 else 1.5} seconds they are reading the caption: only something small moves, like eyes, a breath or a tail. Then the action, slowly enough to follow, one thing at a time: first one character, then the other, never both at once. In the last second everybody holds the pose. Write it in that order with "At first", "then" and "at the end".
+- The faces act: eyes, brows, mouth.
+- Only what is in the picture. Nobody leaves, stands up or comes in, nothing turns into something else.
+- The end of the clip must still fit the next line's picture. Don't make things grow or change that are the same size or colour there.
+- The video model loses small things: they fly away, change or appear twice. So a small thing in a hand stays in that hand for the whole clip, nothing small breaks off, drops or opens, and small plants keep still. What has happened to it is in the picture already; the faces and bodies tell it.
+- The video model can't do "almost", "tries to" or "stops short": it does the whole thing. If a character leaves something alone, the hands stay where they are and never go near it; show it with the face, the shoulders and a breath.
+- Say where things are and which hand does it. No camera words, no style words, no feelings that can't be seen, no text in the picture.""", _obj(action=TEXT))["action"].strip()
+
+
+def check_clip(sheet, frames, action, ask):
+    """Look at frames of a finished clip. -> (how many of them are good, counted from the start, what goes wrong after that)."""
+    got = ask(f"""Read picture-1.png. It shows {frames} frames of one short cartoon clip in order, numbered 1 to {frames}. Frame 1 is the original drawing.
+The clip was meant to show: {action}
+
+Find the first frame where the drawing breaks: a character slides or walks out of the picture or is cut off by its edge, appears, disappears or melts, gets an extra limb, or an object suddenly changes into something else or to a very different size.
+Different acting than was meant is fine, and so are moving arms, new faces, small wobbles in the lines, colour, and a tail or foot that touches the edge while the body stays in the picture.
+good: how many frames from the start are fine ({frames} if nothing breaks). wrong: what breaks, in at most 12 plain words, empty if nothing does. seen: false if you couldn't open the picture.""",
+              _obj(seen=dict(type="boolean"), good=dict(type="integer"), wrong=TEXT))
+    if not got["seen"]:
+        raise Problem("Claude couldn't open the frames of the clip.")
+    return max(0, min(frames, int(got["good"]))), got["wrong"].strip()
+
+
+# ---------- the acting, by Claude Code ----------
+VIDEO_PROMPT = """You are the animator of a short vertical cartoon reel. The drawings are finished. Your job is to make the characters act, so that it is an animated film and not a slide show. The reel's own program moves the parts and renders the video; you write what moves, one file per scene in the folder acting/ here: acting/1.json, acting/2.json...
+Do only {scenes}. Someone else is doing the others at this moment; leave their files alone.
+
+1. Read brief.json (caption, what the picture shows, length in seconds, and the second at which each caption word appears) for the whole story, and look at look/N.png of your scenes. They have a grid with page coordinates.
+2. Decide for each of your scenes what happens in it: one clear action that tells the caption, with the other character reacting to it. Think like an animator:
+- The picture is one moment of the action. Start before it or go past it: a hand lifts the seed to his eye, a head turns to see, a jaw drops, a paw goes up, a plant grows out of the ground, a body sinks into the chair.
+- Something must move within the first 0.3 seconds, but keep it small while the caption words come in. Then the main action, one thing at a time, slowly enough to follow, and hold the last pose for the final second so that people understand it. A small move the other way before a big one. "snap" for surprise and comedy, "smooth" for calm scenes.
+- Time the action to the caption word it belongs to.
+- Every character is alive all the time: breathing, blinking, looking, a tail or an ear moving. Nothing stands frozen, and nothing swings without a reason.
+- Moves are big enough to see on a phone: heads 6 to 15 degrees, forearms 10 to 25, pupils 3 to 8 pixels.
+- Usually 5 to 10 parts per scene. Heads, forearms and pupils matter most.
+3. Write the files as described below. Trace the outlines carefully from the grid. For small things (eyes, pupils, hands, the neck) take a close-up first:
+{check} look 3 --box 480,850,700,1050     -> look/3-480-850.png, that part of picture 3 enlarged, with a line every 10 pixels
+4. Check your work, and fix what is wrong. Run these from this folder:
+{check} parts 3,4     -> check/3-parts.png and check/4-parts.png, your outlines and pivots on the drawing
+{check} sheet 3,4     -> check/3.png and check/4.png, 8 moments of each scene
+{check} sheet 3 --box 180,780,1060,1450 --at 0.5,0.8,1.1     -> a close-up of the moments you choose
+Look for: a limb coming loose at its joint, a piece of outline left behind, a part that took ink of its neighbour, a scene where the 8 moments look the same. Specks and thin leftovers next to a cut are cleaned up by the program; don't add parts to cover holes, turn the part a little less instead.
+Be quick: at most two rounds of checking. The files are small, write them directly. Good acting matters more than a perfect outline.
+Don't change any other file, don't read the program's source and don't make a video yourself. Work without asking questions. When your files are right, answer with one line.
+
+{guide}"""
+
+
+def video_prompt(asked, check, scenes, page_name=""):
+    """What one Claude is asked: `scenes` are the numbers it does."""
+    if "{guide}" not in asked:                                       # someone's own words still need the format and the tools
+        asked += "\n\nRead brief.json. Write acting/N.json for {scenes} only. Check them with `{check} parts 1,2` and `{check} sheet 1,2` (they write to check/).\n\n{guide}"
+    which = ("scene " if len(scenes) == 1 else "scenes ") + ", ".join(map(str, scenes))
+    return asked.replace("{check}", check).replace("{scenes}", which).replace("{guide}", puppet.GUIDE).replace("{page_name}", page_name)
 
 
 def claude_bin():
@@ -515,18 +622,27 @@ def claude_exe():
 LEAN = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"]
 
 
-def ask_claude(prompt, schema, model="opus", timeout=600):
-    """Ask Claude (through the Claude Code sign-in on this computer) for an answer in a fixed shape."""
+def ask_claude(prompt, schema, model="opus", timeout=600, pictures=()):
+    """Ask Claude (through the Claude Code sign-in on this computer) for an answer in a fixed shape. `pictures`: PNG files it looks at first."""
     exe = claude_exe()
     if not exe:
         raise Problem("Claude Code isn't installed. Run `npm install -g @anthropic-ai/claude-code`, then `claude` once to sign in.")
     cmd = [exe, "-p", "--output-format", "json", "--json-schema", json.dumps(schema), "--model", model or "opus",
            "--system-prompt", "You answer only in the requested JSON shape. Do not use tools.", *LEAN]
+    if pictures:                                                    # it may read, and only the copies in its empty folder
+        cmd[cmd.index("--tools") + 1] = "Read"
+        cmd[cmd.index("--system-prompt") + 1] = "First read the picture files named in the request. Then answer only in the requested JSON shape."
+    began = time.time()
+    desklog.say(f"Claude Code: asking {model or 'opus'}, prompt of {len(prompt)} characters")
     with tempfile.TemporaryDirectory(prefix="reel-") as d:          # an empty folder: nothing to read, nothing to change
+        for k, p in enumerate(pictures, 1):
+            shutil.copy(p, Path(d) / f"picture-{k}.png")
         try:
-            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=d)
+            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                               cwd=Path(d).resolve())                # its full name: Claude Code reads nothing from a folder called something like C:\\Users\\LONGNA~1
         except subprocess.TimeoutExpired:
             raise Problem(f"Claude took longer than {timeout // 60} minutes. Try again.")
+    desklog.say(f"Claude Code: finished in {time.time() - began:.0f} s")
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -545,7 +661,7 @@ def ask_claude(prompt, schema, model="opus", timeout=600):
         raise Problem("Claude's answer came back unreadable. Try again.")
 
 
-def make_video_claude(workdir, prompt, extra_dirs=(), say=lambda t: None, timeout=3600):
+def direct_claude(workdir, prompt, extra_dirs=(), say=lambda t: None, timeout=3600):
     """Run Claude Code without a window in `workdir`, with the prompt on stdin. `say` gets what it is doing."""
     exe = claude_bin()
     if not exe:
@@ -553,6 +669,7 @@ def make_video_claude(workdir, prompt, extra_dirs=(), say=lambda t: None, timeou
     cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
            *[x for d in extra_dirs for x in ("--add-dir", str(d))],
            "--allowedTools", "Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "TodoWrite"]
+    desklog.say(f"Claude Code: working in {workdir}")
     p = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     err, late = [], []
     threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
@@ -589,5 +706,5 @@ def make_video_claude(workdir, prompt, extra_dirs=(), say=lambda t: None, timeou
         why = str(result.get("result") or result.get("subtype") or "")
         if "login" in why.lower() or "auth" in why.lower():
             raise Problem("Claude Code isn't signed in. Open a terminal, run `claude` and sign in.")
-        raise Problem("Claude couldn't finish the video: " + why[:300])
+        raise Problem("Claude couldn't finish the acting: " + why[:300])
     return (result or {}).get("result", "")

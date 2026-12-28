@@ -100,6 +100,7 @@
   <h2>Settings</h2>
   <p class="state" id="scodex"></p>
   <p class="state" id="sclaude"></p>
+  <p class="state" id="sflow"></p>
   <p class="state" id="sgemini"></p>
 
   <h3>Who does what</h3>
@@ -149,8 +150,9 @@
 
   <h3>Video</h3>
   <label for="sname">Page name on the video</label><input id="sname">
+  <label for="sflowdir">Folder of the Google Flow tool</label><input id="sflowdir" placeholder="Empty: the one vidgen uses">
   <label for="svideo">What Claude is asked to do</label><textarea id="svideo" rows="9"></textarea>
-  <p class="hint">Claude Code runs this in the reel's claude-video folder, with the frames, music.wav and brief.json ready. <code>{page_name}</code> is replaced by the page name.</p>
+  <p class="hint">Claude Code runs this in the reel's claude-video folder and writes acting/1.json, acting/2.json and so on, the plan of what moves. The app then draws the video. <code>{scenes}</code> is replaced by the scenes to do (three Claudes share them), <code>{guide}</code> by the format of the files, <code>{check}</code> by the command that shows the frames.</p>
   <div class="row"><button type="button" class="quiet" id="sreset">Use the original instructions</button><span class="grow"></span><button type="button" data-close>Cancel</button><button class="main" id="ssave">Save settings</button></div>
 </form></dialog>
 

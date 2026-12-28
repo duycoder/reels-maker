@@ -1,7 +1,7 @@
 {
  "id": "braver-in-diapers",
  "title": "You were braver in diapers",
- "quote": "Stay hungry. Stay foolish.",
+ "quote": "Nature does not hurry, yet everything is accomplished",
  "idea": "",
  "approved": true,
  "page_name": "Quiet Fuel",
@@ -88,5 +88,6 @@
    "note": "Steve Jobs quoted it in 2005; it comes from the back cover of the Whole Earth Catalog.",
    "url": ""
   }
- ]
+ ],
+ "style": "new-style"
 }

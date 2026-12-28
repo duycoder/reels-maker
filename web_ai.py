@@ -16,7 +16,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-from makers import Problem
+import desklog
+from makers import ChatGone, Problem
 
 HERE = Path(__file__).resolve().parent
 SHOTS = HERE / "browser-shots"
@@ -111,7 +112,9 @@ def status(s, site):
 def ensure_browser(s, site, urls=()):
     c = config(s, site)
     if alive(c["port"]):
+        desklog.say(f"{SITES[site]['label']}: using the browser already open on port {c['port']}")
         return "reused"
+    desklog.say(f"{SITES[site]['label']}: starting its browser on port {c['port']}, profile {c['data']}")
     Path(c["data"]).mkdir(parents=True, exist_ok=True)
     args = [find_browser(c["path"]), f"--remote-debugging-port={c['port']}", f"--user-data-dir={c['data']}", *([f"--profile-directory={c['profile']}"] if c["profile"] else []),
             "--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled", "--window-size=1400,1000", *urls]
@@ -291,13 +294,20 @@ def _attach(page, site, files, box, log):
     page.wait_for_timeout(1000)
 
 
-def _open(ctx, s, name, files, text, log):
+def _answers(page, site):
+    """How many answers the page shows, and the last one: to tell a new answer from an old one in a chat that goes on."""
+    return page.locator(site["answer"]).count(), _text(page, site, 60000)
+
+
+def _open(ctx, s, name, files, text, log, chat_url=""):
+    """Open the site (or go on in the chat at chat_url), attach the files and send the text."""
     site = SITES[name]
     page = ctx.new_page()
     caught = []
     page.on("response", lambda r: caught.append((r.url, r)) if r.request.resource_type in ("image", "fetch", "xhr") and r.ok
             and "image" in (r.headers.get("content-type") or "") else None)
-    page.goto(site["url"], wait_until="domcontentloaded", timeout=60000)
+    desklog.say(f"{site['label']}: " + (f"going on in the same chat, {chat_url}" if chat_url else f"opening {site['url']} in a new tab"))
+    page.goto(chat_url or site["url"], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(2500)
     signin = f"You're not signed in to {site['label']}. Press 'Open {site['label']} to sign in' in Settings, sign in in that window, and try again."
     if re.search(site["login"], page.url) or (site.get("logged_out") and _find(page, site["logged_out"])):
@@ -312,10 +322,22 @@ def _open(ctx, s, name, files, text, log):
             continue
     if box is None:
         _fail(page, f"{name}-input", f"Couldn't find {site['label']}'s text box. " + signin)
+    if chat_url:                          # a deleted chat, or one of another account, lands on the home page
+        for _ in range(40):
+            if chat_url.split("/c/")[-1] not in page.url or page.locator(site["answer"]).count():
+                break
+            page.wait_for_timeout(500)
+        if chat_url.split("/c/")[-1] not in page.url or not page.locator(site["answer"]).count():
+            page.close()
+            raise ChatGone(f"{site['label']} can't open the earlier chat any more.")
+        page.wait_for_timeout(1500)       # the rest of the chat appears
     if name == "gemini":
         _pick_mode(page, site, s.get("web_mode", "Pro"), log)
+    if files:
+        desklog.say(f"{site['label']}: attaching {', '.join(Path(f).name for f in files)}")
     _attach(page, site, files, box, log)
     before = page.evaluate("() => [...document.images].map(i => i.currentSrc || i.src)")
+    old = _answers(page, site)
     box.click()
     page.keyboard.insert_text(text)
     page.wait_for_timeout(800)
@@ -327,7 +349,8 @@ def _open(ctx, s, name, files, text, log):
         page.wait_for_timeout(500)
     else:
         page.keyboard.press("Enter")
-    return page, caught, before
+    desklog.say(f"{site['label']}: prompt sent, {len(text)} characters")
+    return page, caught, before, old
 
 
 def _images(page, site, before):
@@ -397,7 +420,7 @@ def image(site, prompt, files, s, log=lambda t: None, timeout=420, shape=9 / 16)
     st = SITES[site]
 
     def work(ctx):
-        page, caught, before = _open(ctx, s, site, files, prompt, log)
+        page, caught, before, _ = _open(ctx, s, site, files, prompt, log)
         log(f"{st['label']} is drawing")
         start, imgs, steady, last, idle = time.time(), [], None, -1, None
         while time.time() - start < timeout:
@@ -422,24 +445,28 @@ def image(site, prompt, files, s, log=lambda t: None, timeout=420, shape=9 / 16)
             said = _text(page, st)
             _fail(page, f"{site}-noimage", f"{st['label']} didn't make a picture" + (f'. It said: "{said[:180]}"' if said else f" in {timeout // 60} minutes") + ".", blocked=bool(said))
         best = max(imgs, key=lambda m: (-abs(m["w"] / m["h"] - shape), m["w"] * m["h"]))
+        desklog.say(f"{st['label']}: picture ready after {time.time() - start:.0f} s, saving it")
         data = _save(page, ctx, st, best["src"], caught)
+        desklog.say(f"{st['label']}: got {len(data) / 1024:.0f} KB")
         page.close()
         return data
     return _session(s, site, work)
 
 
-def ask(site, prompt, files, s, log=lambda t: None, timeout=900):
-    """A text answer from the site. If the answer has a code block, that block."""
+def ask(site, prompt, files, s, log=lambda t: None, timeout=900, chat=None):
+    """A text answer from the site. If the answer has a code block, that block.
+    chat: a dict. With a "url" the question goes into that chat (ChatGone if it no longer exists); afterwards "url" is the chat used."""
     st = SITES[site]
 
     def work(ctx):
-        page, _, _ = _open(ctx, s, site, files, prompt, log)
+        page, _, _, old = _open(ctx, s, site, files, prompt, log, (chat or {}).get("url", ""))
         log(f"{st['label']} is answering")
         start, last, steady = time.time(), "", None
         size, moved = 0, time.time()
         while time.time() - start < timeout:
             page.wait_for_timeout(2500)
-            txt, busy = _text(page, st, 60000), _busy(page, st)
+            shown, busy = _answers(page, st), _busy(page, st)
+            txt = shown[1] if shown[0] > old[0] or shown[1] != old[1] else ""          # not the answer that was already there
             now = page.evaluate("() => document.body.innerText.length")         # thinking, searching, writing: the page keeps changing
             if now != size:
                 size, moved = now, time.time()
@@ -457,6 +484,9 @@ def ask(site, prompt, files, s, log=lambda t: None, timeout=900):
             last = txt
         if not last:
             _fail(page, f"{site}-noanswer", f"{st['label']} didn't answer.")
+        desklog.say(f"{st['label']}: answered, {len(last)} characters in {time.time() - start:.0f} s")
+        if chat is not None:
+            chat["url"] = page.url if "/c/" in page.url else ""
         page.close()
         return re.sub(r"^\s*(gemini|chatgpt)\s+(said|đã nói)\s*:?\s*", "", last, flags=re.I)
     return _session(s, site, work)

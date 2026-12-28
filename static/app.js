@@ -256,7 +256,9 @@ function drawReview() {
 }
 function selects(i, l) {
   const choose = (name, label, options) => el('label', { className: 'mini' }, label + ' ', el('select', { onchange: e => change({ lines: { [i]: { [name]: e.target.value } } }) }, ...options.map(o => new Option(o, o, o === l[name], o === l[name]))))
-  return el('div', { className: 'row minis' }, choose('motion', 'Movement', set.motions), choose('mood', 'Music', set.moods), choose('sound', 'Sound', set.sounds))
+  const long = el('label', { className: 'mini' }, 'Length ', el('select', { onchange: e => change({ lines: { [i]: { seconds: +e.target.value } } }) },
+    ...[0, 4, 6, 8].map(s => new Option(s ? s + ' s' : 'Auto', s, s === (l.seconds || 0), s === (l.seconds || 0)))))
+  return el('div', { className: 'row minis' }, long, choose('motion', 'Movement', set.motions), choose('mood', 'Music', set.moods), choose('sound', 'Sound', set.sounds))
 }
 function row(i) {
   const l = reel.lines[i], flags = (reel.review?.problems || []).filter(x => x.line === i + 1)
@@ -278,7 +280,8 @@ function card(i) {
   const text = el('textarea', { className: 'text', value: l.text, rows: 2, ariaLabel: `Text for picture ${i + 1}`, oninput: () => { change({ lines: { [i]: { text: text.value } } }); const c = li.querySelector('.cap'); if (c) c.textContent = text.value } })
   const scene = el('textarea', { id: 'p' + i, value: l.picture, rows: 6, oninput: () => change({ lines: { [i]: { picture: scene.value } } }) })
   li.append(el('div', { className: 'sheet', tabIndex: 0, ariaLabel: `Picture ${i + 1}` }), text, el('div', { className: 'row tools' }), el('p', { className: 'bad', hidden: true }),
-    el('details', {}, el('summary', { textContent: 'Scene, movement and sound' }), el('label', { htmlFor: 'p' + i, textContent: 'What to draw' }), scene, selects(i, l)))
+    el('details', {}, el('summary', { textContent: 'Scene, movement and sound' }), el('label', { htmlFor: 'p' + i, textContent: 'What to draw' }), scene,
+      el('label', { htmlFor: 'a' + i, textContent: 'What happens in the clip (for Flow)' }), el('textarea', { id: 'a' + i, value: l.action || '', rows: 4, placeholder: 'Empty: Claude decides', oninput: e => change({ lines: { [i]: { action: e.target.value } } }) }), selects(i, l)))
   const s = li.firstChild
   const aim = () => { target = i; document.querySelectorAll('#strip .line.aim').forEach(x => x !== li && x.classList.remove('aim')); li.classList.add('aim') }
   s.onfocus = aim; li.onmouseenter = aim; li.addEventListener('focusin', aim)
@@ -295,6 +298,7 @@ function picture(i, li = step === 'images' && $('#strip').children[i]) {
   s.classList.toggle('bare', !l.has)
   const v = [l.has, l.text, reel.page_name].join('|'); let h = 0; for (const c of v) h = Math.imul(h, 31) + c.codePointAt(0) | 0
   s.replaceChildren(...l.has ? [el('img', { src: `/api/${R()}/lines/${i}/frame.jpg?v=${h}`, alt: l.text })] : [el('div', { className: 'cap', textContent: l.text }), el('div', { className: 'scene', textContent: l.picture }), el('div', { className: 'pastehint', textContent: 'Ctrl+V to paste a picture here' })],
+    ...l.clip ? [el('span', { className: 'tag', textContent: 'Clip', title: 'This line is a moving clip' })] : [],
     ...l.marked ? [el('span', { className: 'tag', textContent: 'Gemini marker', title: 'This picture still has Gemini’s sparkle in the corner' })] : [],
     ...busy ? [el('div', { className: 'busy', textContent: busy })] : [])
   const e = errors[i], bad = li.querySelector('.bad')
@@ -302,10 +306,14 @@ function picture(i, li = step === 'images' && $('#strip').children[i]) {
   li.querySelector('.tools').replaceChildren(
     ...reel.approved ? [el('button', { textContent: l.has ? 'Draw again' : 'Draw', disabled: !!busy, onclick: () => drawLine(i) })] : [],
     ...l.has && !l.clip ? [el('button', { className: l.marked ? '' : 'quiet', textContent: 'Remove marker', disabled: !!busy, title: (set.clean_now === 'codex' ? 'Codex' : 'ChatGPT') + ' makes a copy without Gemini’s sparkle', onclick: () => cleanLine(i) })] : [],
+    ...l.still ? [el('button', { className: 'quiet', textContent: l.clip ? 'Animate again' : 'Animate with Flow', disabled: !!busy, title: 'Google Flow turns the picture into a moving clip (5 credits). What happens is under “Scene, movement and sound”; Claude writes it if it’s empty.', onclick: () => animateLine(i) })] : [],
+    ...l.clip ? [el('a', { className: 'button quiet', textContent: 'Play', target: '_blank', href: `/api/${R()}/lines/${i}/clip.mp4?v=${l.clip}` })] : [],
+    ...l.clip && l.still ? [el('button', { className: 'quiet', textContent: 'Use the picture', disabled: !!busy, title: 'Put the clip aside and use the still picture again', onclick: safely(async () => { await flush(); const r = await api(`${R()}/lines/${i}/still`, 'POST', {}); reel.lines[i] = r.lines[i]; picture(i); bar() }) })] : [],
     ...e?.blocked ? [el('button', { textContent: 'Reword the scene', disabled: !!busy, onclick: () => rewordLine(i) })] : [],
     el('button', { className: 'quiet', textContent: 'Copy prompt', onclick: safely(() => copyPrompt(i)) }),
     el('button', { className: 'quiet', textContent: 'Paste', title: 'Put the picture on the clipboard here (or point at this card and press Ctrl+V)', disabled: !!busy, onclick: () => pasteLine(i) }),
-    el('button', { className: 'quiet', textContent: 'Add picture', title: 'Choose a file. You can also drop a picture on the sheet', onclick: () => { target = i; $('#file').click() } }))
+    el('button', { className: 'quiet', textContent: 'Add picture', title: 'Choose a file. You can also drop a picture on the sheet', onclick: () => { target = i; $('#file').click() } }),
+    ...l.clip_note ? [el('p', { className: 'hint clipnote', textContent: l.clip_note })] : [])
 }
 
 // 4. video
@@ -349,7 +357,7 @@ function bar() {
   if (step === 'images') {
     if (!reel.approved) return say('Approve the story before drawing.', main('Go to the story', () => go('story')))
     if (batch) {
-      const what = batch.kind === 'draw' ? `Drawing. ${reel.lines.length - missing().length} of ${reel.lines.length} pictures are ready.` : `Removing markers. ${plural(marked().length, 'picture')} left.`
+      const what = batch.kind === 'animate' ? `Google Flow is animating in its own browser window (don’t click in it). ${plural(stills().length, 'picture')} left, about 2 minutes each.` : batch.kind === 'draw' ? `Drawing. ${reel.lines.length - missing().length} of ${reel.lines.length} pictures are ready.` : `Removing markers. ${plural(marked().length, 'picture')} left.`
       return say(batch.stop ? 'Stopping when the current picture is done.' : what, el('button', { textContent: 'Stop after this one', disabled: batch.stop, onclick: () => { batch.stop = true; bar() } }))
     }
     const m = missing(), k = marked()
@@ -360,13 +368,15 @@ function bar() {
       return say(`${plural(m.length, 'picture')} to draw. ${why}`, who, main(m.length === 1 ? 'Draw 1 picture' : `Draw ${m.length} pictures`, drawAll))
     }
     if (k.length) return say(`All drawn. ${plural(k.length, 'picture')} still ${k.length === 1 ? 'has' : 'have'} Gemini’s marker in the corner.`, el('button', { className: 'quiet', textContent: 'Keep the markers', onclick: () => go('video') }), main(`Remove ${k.length === 1 ? 'the marker' : k.length + ' markers'} with ${set.clean_now === 'codex' ? 'Codex' : 'ChatGPT'}`, cleanAll))
-    return say('All pictures are ready.', next('video'))
+    const a = stills()
+    if (a.length) return say(`All pictures are ready. Claude can move their parts for free in the next step, or Google Flow can turn them into real animation (5 credits and about 2 minutes each).`, el('button', { textContent: a.length === 1 ? 'Animate 1 with Flow' : `Animate ${a.length === reel.lines.length ? 'all' : 'the other'} ${a.length} with Flow`, onclick: animateAll }), next('video'))
+    return say('All pictures are animated clips.', next('video'))
   }
   // video
   if (missing().length) return say(`${plural(missing().length, 'picture')} still to draw.`, main('Go to the images', () => go('images')))
   if (errors.film) return say(errors.film.message, main('Try again', () => makeFilm()))
   const k = marked().length, warn = k ? ` ${plural(k, 'picture')} still ${k === 1 ? 'has' : 'have'} Gemini’s marker.` : ''
-  if (!reel.video) return say('Claude Code makes the video with a skill. It usually takes 5 to 15 minutes.' + warn, main('Make the video with Claude', () => makeFilm()))
+  if (!reel.video) return say('Claude plans how the characters and the words move, then the app renders the video. It usually takes 5 to 15 minutes.' + warn, main('Make the video with Claude', () => makeFilm()))
   say('Your video is ready.' + warn, el('button', { textContent: 'Try another tune', onclick: safely(async () => { change({ seed: Math.floor(Math.random() * 9973) }); makeFilm() }) }), main('Make it again', () => makeFilm()))
 }
 function progress(text, done, total) {
@@ -447,6 +457,12 @@ async function lineJob(i, path, label, job, body = {}) {
   if (reel.id === id) { delete working[i]; picture(i); steps(); bar() }
 }
 const drawLine = i => lineJob(i, 'draw', 'Drawing')
+const animateLine = async i => {
+  await lineJob(i, 'animate', 'Animating')
+  const box = $('#a' + i); if (box && document.activeElement !== box && reel.lines[i]) box.value = reel.lines[i].action || ''
+}
+const stills = () => reel.lines.map((_, i) => i).filter(i => reel.lines[i].still && !reel.lines[i].clip)
+const animateAll = () => run('animate', stills(), animateLine, 1)
 const cleanLine = i => lineJob(i, 'clean', 'Removing marker')
 async function run(kind, queue, each, hands) {
   const b = batch = { kind, stop: false }, id = reel.id; bar(); steps()
@@ -554,9 +570,9 @@ $('#settings').onclick = safely(async () => {
   $('#sforget').hidden = !set.has_key
   $('#sdraw').value = set.draw_with; $('#swrite').value = set.write_with; $('#sreview').value = set.review_with; $('#sclaude-model').value = set.claude_model; $('#sclean').value = set.clean_with; $('#smode').value = set.web_mode
   for (const k of SITES) for (const [f, key] of Object.entries(SITE_FIELDS)) { $(`#s${k}-${f}`).value = set[`${k}_${key}`]; if (f === 'port') $(`#s${k}-port`).placeholder = set.ports[k] }
-  $('#ssize').value = set.picture_size; $('#sname').value = set.page_name; $('#svideo').value = set.video_prompt
+  $('#ssize').value = set.picture_size; $('#sname').value = set.page_name; $('#svideo').value = set.video_prompt; $('#sflowdir').value = set.flow_dir
   $('#smodel').replaceChildren(new Option('Best one for this key', ''), ...set.gemini_model ? [new Option(set.gemini_model, set.gemini_model, true, true)] : [])
-  const rows = { '#sweb-gemini': 'the Gemini browser', '#sweb-chatgpt': 'the ChatGPT browser', '#scodex': 'Codex', '#sclaude': 'Claude Code', '#sgemini': 'the Gemini key' }
+  const rows = { '#sweb-gemini': 'the Gemini browser', '#sweb-chatgpt': 'the ChatGPT browser', '#scodex': 'Codex', '#sclaude': 'Claude Code', '#sflow': 'Google Flow', '#sgemini': 'the Gemini key' }
   for (const [s, n] of Object.entries(rows)) { $(s).className = 'state'; $(s).textContent = 'Checking ' + n }
   $('#setbox').showModal()
   const c = await api('check')
@@ -564,6 +580,7 @@ $('#settings').onclick = safely(async () => {
   for (const k of SITES) show('#sweb-' + k, c.web[k].ok, c.web[k].text)
   show('#scodex', c.codex.ok, 'Codex (optional): ' + c.codex.text)
   show('#sclaude', c.claude.ok, 'Claude Code, for the video: ' + c.claude.text)
+  show('#sflow', c.flow.ok, 'Google Flow (optional): ' + c.flow.text)
   show('#sgemini', c.gemini.ok, 'Gemini key (optional): ' + (c.gemini.ok ? 'Ready' : c.gemini.text))
   if (!set.has_key) $('#sgemini').className = 'state'
   $('#smodel').replaceChildren(new Option('Best one for this key' + (c.gemini.models[0] ? ` (${c.gemini.models[0]})` : ''), ''), ...c.gemini.models.map(m => new Option(m, m, false, m === set.gemini_model)))
@@ -577,7 +594,7 @@ $('#sforget').onclick = safely(async () => { set = await api('settings', 'PUT', 
 $('#sreset').onclick = () => $('#svideo').value = set.default_video_prompt
 async function saveSettings() {
   const b = { gemini_key: $('#skey').value, gemini_model: $('#smodel').value, picture_size: $('#ssize').value, page_name: $('#sname').value, draw_with: $('#sdraw').value,
-    write_with: $('#swrite').value, review_with: $('#sreview').value, claude_model: $('#sclaude-model').value, clean_with: $('#sclean').value, web_mode: $('#smode').value, video_prompt: $('#svideo').value }
+    write_with: $('#swrite').value, review_with: $('#sreview').value, claude_model: $('#sclaude-model').value, clean_with: $('#sclean').value, web_mode: $('#smode').value, video_prompt: $('#svideo').value, flow_dir: $('#sflowdir').value }
   for (const k of SITES) for (const [f, key] of Object.entries(SITE_FIELDS)) b[`${k}_${key}`] = $(`#s${k}-${f}`).value
   set = await api('settings', 'PUT', b)
 }
