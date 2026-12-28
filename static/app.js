@@ -1,0 +1,590 @@
+const $ = s => document.querySelector(s)
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(k => k != null)); return n }
+const STEPS = ['style', 'story', 'images', 'video'], SITES = ['gemini', 'chatgpt']
+const SITE_FIELDS = { path: 'browser_path', port: 'cdp_port', data: 'user_data_dir', profile: 'profile' }
+let rvNews = null   // what the last fix or review changed: {id, from, to, changed, fix}
+let reel, set, styles = [], step = 'style', editing = null, errors = {}, working = {}, batch = null, target = null, waiting = null, filmlog = []
+
+async function api(path, method = 'GET', body) {
+  const form = body instanceof FormData
+  let r
+  try {
+    r = await fetch('/api/' + path, { method, headers: { 'X-Reel-Desk': '1', ...(body && !form ? { 'Content-Type': 'application/json' } : {}) }, body: form ? body : body && JSON.stringify(body) })
+  } catch { throw Error('Reel desk isn’t running. Start it again and reload this page.') }
+  const d = await r.json().catch(() => ({}))
+  if (!r.ok) throw Error(d.error || 'That didn’t work. Reload the page and try again.')
+  return d
+}
+let toastTimer
+function toast(t) { $('#toast').textContent = t; $('#toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').hidden = true, 7000) }
+const safely = f => async (...a) => { try { return await f(...a) } catch (e) { toast(e.message) } }
+const R = () => 'reels/' + reel.id
+const missing = () => reel.lines.map((_, i) => i).filter(i => !reel.lines[i].has)
+const marked = () => reel.lines.map((_, i) => i).filter(i => reel.lines[i].marked)
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+
+// wait for background work; `show` gets each update
+async function follow(job, show = () => { }) {
+  for (; ;) {
+    const j = await api('jobs/' + job)
+    if (j.state === 'done') return
+    if (j.state === 'failed') throw Object.assign(Error(j.text), { blocked: j.blocked })
+    show(j); await sleep(1000)
+  }
+}
+const began = t => { const s = Math.round(Date.now() / 1000 - t); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + s % 60 + ' s' }
+
+// ---------- steps ----------
+function done(s) {
+  if (s === 'style') return !!reel.style
+  if (s === 'story') return reel.approved && reel.lines.length > 0
+  if (s === 'images') return done('story') && !missing().length && !marked().length
+  return !!reel.video
+}
+const firstOpen = () => STEPS.find(s => !done(s)) || 'video'
+const styleOf = () => styles.find(s => s.id === reel.style)
+function sub(s) {
+  if (s === 'style') return styleOf()?.name || 'Not chosen'
+  if (s === 'story') return !reel.lines.length ? (reel.quote ? 'Not written yet' : 'No quote yet') : reel.approved ? plural(reel.lines.length, 'line') : 'Needs your OK'
+  if (s === 'images') {
+    if (!reel.lines.length) return 'Waiting for the story'
+    const m = missing().length, k = marked().length
+    return m ? `${reel.lines.length - m} of ${reel.lines.length} drawn` : k ? `${k} with marker` : 'All ready'
+  }
+  return reel.video ? 'Ready' : waiting === 'film' ? 'Claude is working' : 'Not made yet'
+}
+function go(s) {
+  step = s; history.replaceState(null, '', '#' + reel.id + '/' + s)
+  draw(); scrollTo({ top: 0 })
+}
+document.querySelectorAll('#steps button').forEach(b => b.onclick = safely(async () => { await flush(); go(b.dataset.step) }))
+
+// ---------- loading ----------
+async function list(id, s) {
+  const all = await api('reels')
+  $('#reels').replaceChildren(...all.map(r => el('option', { value: r.id, textContent: r.title })))
+  if (!all.length) {
+    reel = null; $('#main').hidden = $('#steps').hidden = $('#remove').hidden = true; $('#bar').hidden = false
+    $('#say').textContent = 'No reels yet.'; $('#acts').replaceChildren(el('button', { className: 'main', textContent: 'Make your first reel', onclick: () => $('#new').click() }))
+    return
+  }
+  await open(all.some(r => r.id === id) ? id : all[0].id, s)
+}
+async function open(id, s) {
+  reel = await api('reels/' + id); errors = {}; working = {}; editing = null; filmlog = []
+  $('#reels').value = id
+  step = STEPS.includes(s) ? s : firstOpen()
+  history.replaceState(null, '', '#' + id + '/' + step)
+  draw()
+  for (const [what, job] of Object.entries(reel.busy)) {           // pick up work that was running before a reload
+    if (what === 'story') writeStory(null, job)
+    else if (what === 'film') makeFilm(job)
+    else lineJob(+what.slice(4), null, 'Working', job)
+  }
+}
+async function refresh(id = reel.id) { const r = await api('reels/' + id); if (reel.id === id) { if (!r.review?.stale) showOld = false; reel = r; draw() } }
+const loadStyles = async () => { styles = await api('styles') }
+
+// ---------- saving as you type ----------
+let pending = {}, saver
+function change(patch) {
+  const { lines, ...rest } = patch
+  Object.assign(pending, rest)
+  for (const i in lines || {}) { pending.lines ??= {}; pending.lines[i] = { ...pending.lines[i], ...lines[i] }; Object.assign(reel.lines[i], lines[i]) }
+  Object.assign(reel, rest); clearTimeout(saver); saver = setTimeout(safely(flush), 700)
+}
+async function flush() {
+  clearTimeout(saver)
+  if (!Object.keys(pending).length) return
+  const p = pending; pending = {}
+  const r = await api(R(), 'PUT', p)
+  reel.seconds = r.seconds; facts(); steps()
+  if (r.review?.stale && reel.review && !reel.review.stale) {       // the edit made the review out of date: say so now, without touching the text boxes
+    reel.review = r.review; rvNews = null
+    if (step === 'story') { drawReview(); document.querySelectorAll('.storyline.flagged').forEach(e => e.classList.remove('flagged')) }
+  }
+  for (const i in p.lines || {}) if ('text' in p.lines[i]) picture(+i)
+}
+
+// ---------- drawing the screen ----------
+function steps() {
+  document.querySelectorAll('#steps button').forEach(b => {
+    const s = b.dataset.step
+    b.classList.toggle('on', s === step); b.classList.toggle('done', done(s))
+    b.classList.toggle('busy', (s === 'story' && waiting === 'story') || (s === 'images' && !!batch) || (s === 'video' && waiting === 'film'))
+    if (s === step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current')
+    b.querySelector('.s').textContent = sub(s)
+  })
+}
+function draw() {
+  $('#main').hidden = $('#bar').hidden = $('#steps').hidden = $('#remove').hidden = false
+  steps()
+  for (const s of STEPS) $('#p-' + s).hidden = s !== step
+  ;({ style: drawStyles, story: drawStory, images: drawImages, video: drawVideo })[step]()
+  bar()
+}
+function facts() {
+  $('#facts').textContent = reel.lines.length ? `${plural(reel.lines.length, 'picture')}, about ${Math.round(reel.seconds)} seconds` : ''
+}
+const keep = (sel, v) => { if (document.activeElement !== $(sel)) $(sel).value = v }
+
+// 1. art style
+function drawStyles() {
+  $('#stylegrid').replaceChildren(...styles.map(st => {
+    const chosen = st.id === reel.style
+    return el('li', { className: 'stylecard' + (chosen ? ' chosen' : '') + (st.id === editing ? ' editing' : '') },
+      el('div', { className: 'thumbs' }, ...st.samples.length ? st.samples.slice(0, 3).map(n => el('img', { src: `/api/styles/${st.id}/samples/${n}`, alt: '' })) : [el('span', { textContent: 'No samples' })]),
+      el('h3', { textContent: st.name }),
+      el('p', { className: 'hint', textContent: st.prompt.trim() ? st.prompt.trim().split('\n')[0].slice(0, 120) : 'No style prompt yet' }),
+      el('div', { className: 'row' },
+        chosen ? el('span', { className: 'badge', textContent: '✓ This reel' }) : el('button', { textContent: 'Use this style', disabled: !st.prompt.trim(), title: st.prompt.trim() ? '' : 'Write or analyse a style prompt first', onclick: () => useStyle(st.id) }),
+        el('button', { className: 'quiet', textContent: st.id === editing ? 'Close' : 'Edit', onclick: safely(async () => { await flushStyle(); editing = editing === st.id ? null : st.id; drawStyles() }) })))
+  }), el('li', { className: 'stylecard add' }, el('button', { textContent: '+ New style', onclick: newStyle })))
+  drawEditor()
+}
+function drawEditor() {
+  const st = styles.find(s => s.id === editing)
+  $('#styleedit').hidden = !st
+  if (!st) return
+  $('#sttitle').textContent = st.name || 'New style'
+  keep('#stname', st.name); keep('#stprompt', st.prompt); keep('#stnotes', st.notes)
+  $('#stcolour').checked = st.colour_last
+  $('#stsamples').replaceChildren(...st.samples.map(n => el('figure', {}, el('img', { src: `/api/styles/${st.id}/samples/${n}`, alt: 'Sample' }),
+    el('button', { className: 'x', textContent: '×', ariaLabel: 'Remove this sample', onclick: safely(async () => { replaceStyle(await api(`styles/${st.id}/samples/${n}`, 'DELETE')) }) }))),
+    ...st.samples.length < 6 ? [el('button', { className: 'addsample', textContent: st.samples.length ? '+ Add' : '+ Add sample pictures', onclick: () => $('#stfile').click() }),
+      el('button', { className: 'addsample', textContent: 'Paste', title: 'Paste a copied picture (or press Ctrl+V)', onclick: pasteSamples })] : [])
+  const busy = waiting === 'analyze'
+  $('#stanalyze').disabled = busy || !st.samples.length
+  $('#stanalyze').textContent = busy ? 'Gemini is studying the samples…' : 'Analyse the samples with Gemini'
+  if (!busy) $('#stsay').textContent = st.samples.length ? 'Gemini looks at the samples and writes the style prompt below.' : 'Add sample pictures first, or type the prompt yourself.'
+  $('#stuse').hidden = st.id === reel.style
+  $('#stuse').disabled = !st.prompt.trim()
+}
+function replaceStyle(st) { styles = styles.map(s => s.id === st.id ? st : s); drawStyles(); steps() }
+let stylePending = null, styleSaver
+function styleChange(patch) {
+  const st = styles.find(s => s.id === editing); Object.assign(st, patch)
+  stylePending = { id: st.id, patch: { ...stylePending?.id === st.id ? stylePending.patch : {}, ...patch } }
+  clearTimeout(styleSaver); styleSaver = setTimeout(safely(flushStyle), 600)
+  $('#stuse').disabled = !st.prompt.trim()
+}
+async function flushStyle() {
+  clearTimeout(styleSaver)
+  if (!stylePending) return
+  const p = stylePending; stylePending = null
+  await api('styles/' + p.id, 'PUT', p.patch)            // the list already holds what was typed
+  if (step === 'style') drawStyles()
+}
+const newStyle = safely(async () => {
+  await flushStyle()
+  const st = await api('styles', 'POST', { name: 'New style' }); styles.push(st); editing = st.id; drawStyles()
+  $('#stname').focus(); $('#stname').select()
+})
+const useStyle = safely(async id => {
+  await flushStyle(); await flush()
+  const drawn = reel.lines.filter(l => l.has).length
+  reel = await api(R(), 'PUT', { style: id }); draw()
+  toast(drawn ? `New pictures use this style. The ${plural(drawn, 'picture')} already drawn stay until you draw them again.` : 'Style chosen. Next: the story.')
+})
+const addSamples = safely(async files => {
+  const st = styles.find(s => s.id === editing); if (!st || !files.length) return
+  await flushStyle()
+  const f = new FormData(); for (const x of files) f.append('file', x, x.name || 'pasted.png')
+  replaceStyle(await api(`styles/${st.id}/samples`, 'POST', f))
+})
+async function analyze() {
+  const st = styles.find(s => s.id === editing); if (!st || waiting) return
+  waiting = 'analyze'; drawEditor()
+  try {
+    await flushStyle()
+    await follow((await api(`styles/${st.id}/analyze`, 'POST', {})).job, j => { $('#stsay').textContent = (j.text || 'Gemini is studying the samples') + ', ' + began(j.began) })
+    await loadStyles(); $('#stsay').textContent = 'Done. Read the prompt and change anything you like.'
+    for (const s of ['#stname', '#stprompt', '#stnotes']) $(s).blur()
+  } catch (e) { toast(e.message); $('#stsay').textContent = e.message } finally { waiting = null }
+  if (step === 'style') drawStyles(); bar()
+}
+
+// 2. story
+function drawStory() {
+  keep('#quote', reel.quote); keep('#idea', reel.idea)
+  $('#title').textContent = reel.title || (reel.lines.length ? '' : 'No story yet')
+  $('#storyidea').textContent = reel.lines.length ? reel.summary ?? reel.idea : 'Type the quote, then ChatGPT writes short lines that lead up to it and checks the facts.'
+  facts()
+  keep('#characters', reel.characters)
+  $('#storyunder').hidden = !reel.lines.length
+  drawReview()
+  $('#lines').replaceChildren(...reel.lines.map((_, i) => row(i)))
+  const word = { true: 'True.', false: 'Not true.', unsure: 'Not sure.' }
+  $('#checks').replaceChildren(...reel.checks.length ? [el('h2', { textContent: 'Facts ChatGPT checked' }), el('ul', {}, ...reel.checks.map(c => {
+    const link = /^https?:\/\//.test(c.url) ? el('a', { href: c.url, target: '_blank', rel: 'noopener', textContent: 'Source' }) : null
+    return el('li', {}, el('b', { className: c.verdict === 'true' ? '' : 'no', textContent: word[c.verdict] + ' ' }), c.claim + (/[.!?”"]$/.test(c.claim) ? ' ' : '. ') + c.note + ' ', link)
+  }))] : [])
+}
+const CRITERIA = { causality: 'Cause and effect', turn: 'Turning point', proof: 'Proves the quote', escalation: 'Every picture new', quote: 'Earns the quote', natural: 'Natural', hook: 'Hook' }
+const ready = rv => rv && !rv.error && rv.score >= 8
+function drawReview() {
+  const rv = reel.review, box = $('#review')
+  box.hidden = !reel.lines.length
+  if (!reel.lines.length) return
+  const busy = waiting === 'story'
+  const again = el('button', { textContent: rv ? 'Review again' : 'Review the story', disabled: busy, onclick: () => reviewStory() })
+  const nb = newsBox(), top = nb ? [nb] : []
+  const prev = reel.previous, pscore = prev?.review && !prev.review.error ? prev.review.score : null
+  const back = prev ? [el('button', { className: pscore != null && rv && !rv.error && pscore > rv.score ? 'main' : '', disabled: busy, title: 'The story as it was before the last rewrite. Press again to come back.',
+    textContent: '↶ Earlier version' + (pscore != null ? ` (${pscore}/10)` : ''), onclick: () => goBack() })] : []
+  if (!rv) return box.replaceChildren(...top, el('div', { className: 'rvhead' }, el('h2', { textContent: 'Editor’s review' }), el('span', { className: 'grow' }), ...back, again), el('p', { className: 'hint', textContent: 'A second AI reads the story as a strict editor: cause and effect, turning point, repeats, the quote, how natural it feels.' }))
+  if (rv.error) return box.replaceChildren(...top, el('div', { className: 'rvhead' }, el('h2', { textContent: 'Editor’s review' }), el('span', { className: 'grow' }), ...back, again), el('p', { className: 'bad', textContent: rv.error }))
+  if (rv.stale && !showOld) {                       // the story changed since: the old review no longer applies
+    again.className = 'main'; again.textContent = 'Review the new version'
+    return box.replaceChildren(...top, el('div', { className: 'rvhead' },
+      el('div', {}, el('h2', { textContent: 'Editor’s review' }), el('p', { className: 'hint', textContent: `You changed the story, so the last review (${rv.score}/10${rv.by ? ', ' + rv.by : ''}) no longer applies.` })),
+      el('span', { className: 'grow' }), el('button', { textContent: 'Show the old review', onclick: () => { showOld = true; drawReview() } }), ...back, again))
+  }
+  const fix = el('button', { className: ready(rv) ? '' : 'main', textContent: 'Fix these with ChatGPT', disabled: busy || rv.stale || (!rv.problems.length && rv.criteria.every(c => c.ok)), title: rv.stale ? 'This review is of an older version: review the new one first.' : '', onclick: () => writeStory('', null, true) })
+  box.classList.toggle('dim', busy)
+  box.replaceChildren(...top,
+    el('div', { className: 'rvhead' },
+      el('span', { className: 'score ' + (ready(rv) ? 'good' : rv.score >= 6 ? 'mid' : 'low'), textContent: rv.score + '/10' }),
+      el('div', {}, el('h2', { textContent: 'Editor’s review' + (rv.by ? ' · ' + rv.by : '') + (rv.stale ? ' (of an older version)' : '') }), el('p', { textContent: rv.summary })),
+      el('span', { className: 'grow' }), ...back, again, fix),
+    ...rv.earlier?.length ? [el('details', { className: 'earlier' },
+      el('summary', { textContent: `Problems from the last review (${rv.earlier_score ?? '?'}/10): ${rv.earlier.filter(x => x.solved).length} of ${rv.earlier.length} solved` }),
+      el('ul', {}, ...rv.earlier.map(x => el('li', { className: x.solved ? 'ok' : 'no' }, el('b', { textContent: x.solved ? '✓ ' : '✗ ' }), x.problem + ' ', el('i', { textContent: x.note })))))] : [],
+    el('ul', { className: 'criteria' }, ...rv.criteria.map(c => el('li', { className: c.ok ? 'ok' : 'no', title: c.note }, el('b', { textContent: (c.ok ? '✓ ' : '✗ ') + CRITERIA[c.name] }), el('span', { textContent: c.note })))),
+    ...rv.problems.length ? [el('ol', { className: 'problems' }, ...rv.problems.map(x => el('li', {}, el('b', { textContent: x.line ? `Line ${x.line}: ` : 'Whole story: ' }), x.problem + ' ', el('i', { textContent: '→ ' + x.fix }))))] : [])
+}
+function selects(i, l) {
+  const choose = (name, label, options) => el('label', { className: 'mini' }, label + ' ', el('select', { onchange: e => change({ lines: { [i]: { [name]: e.target.value } } }) }, ...options.map(o => new Option(o, o, o === l[name], o === l[name]))))
+  return el('div', { className: 'row minis' }, choose('motion', 'Movement', set.motions), choose('mood', 'Music', set.moods), choose('sound', 'Sound', set.sounds))
+}
+function row(i) {
+  const l = reel.lines[i], flags = (reel.review?.problems || []).filter(x => x.line === i + 1)
+  const fresh = rvNews?.id === reel.id && rvNews.changed.includes(i)
+  return el('li', { className: 'storyline' + (flags.length && !reel.review.stale ? ' flagged' : '') + (fresh ? ' fresh' : ''), title: flags.map(x => x.problem).join('\n') },
+    el('span', { className: 'num', textContent: i + 1 }),
+    el('textarea', { className: 'cap', value: l.text, rows: 2, ariaLabel: `Line ${i + 1}`, oninput: e => change({ lines: { [i]: { text: e.target.value } } }) }),
+    el('div', {}, el('textarea', { className: 'scene', value: l.picture, rows: 3, ariaLabel: `What to draw for line ${i + 1}`, oninput: e => change({ lines: { [i]: { picture: e.target.value } } }) }), selects(i, l)))
+}
+
+// 3. images
+function drawImages() {
+  const note = !reel.lines.length ? 'Write the story first.' : !reel.approved ? 'Read the story and press “The text is good” before drawing.' : ''
+  $('#imgnote').hidden = !note; $('#imgnote').textContent = note
+  $('#strip').replaceChildren(...reel.lines.map((_, i) => card(i)))
+}
+function card(i) {
+  const l = reel.lines[i], li = el('li', { className: 'line' })
+  const text = el('textarea', { className: 'text', value: l.text, rows: 2, ariaLabel: `Text for picture ${i + 1}`, oninput: () => { change({ lines: { [i]: { text: text.value } } }); const c = li.querySelector('.cap'); if (c) c.textContent = text.value } })
+  const scene = el('textarea', { id: 'p' + i, value: l.picture, rows: 6, oninput: () => change({ lines: { [i]: { picture: scene.value } } }) })
+  li.append(el('div', { className: 'sheet', tabIndex: 0, ariaLabel: `Picture ${i + 1}` }), text, el('div', { className: 'row tools' }), el('p', { className: 'bad', hidden: true }),
+    el('details', {}, el('summary', { textContent: 'Scene, movement and sound' }), el('label', { htmlFor: 'p' + i, textContent: 'What to draw' }), scene, selects(i, l)))
+  const s = li.firstChild
+  const aim = () => { target = i; document.querySelectorAll('#strip .line.aim').forEach(x => x !== li && x.classList.remove('aim')); li.classList.add('aim') }
+  s.onfocus = aim; li.onmouseenter = aim; li.addEventListener('focusin', aim)
+  s.onclick = () => s.focus()
+  s.ondragover = e => { e.preventDefault(); s.classList.add('drop') }
+  s.ondragleave = () => s.classList.remove('drop')
+  s.ondrop = e => { e.preventDefault(); s.classList.remove('drop'); if (e.dataTransfer.files[0]) addFile(i, e.dataTransfer.files[0]) }
+  picture(i, li)
+  return li
+}
+function picture(i, li = step === 'images' && $('#strip').children[i]) {
+  if (!li) return
+  const l = reel.lines[i], s = li.firstChild, busy = working[i]
+  s.classList.toggle('bare', !l.has)
+  const v = [l.has, l.text, reel.page_name].join('|'); let h = 0; for (const c of v) h = Math.imul(h, 31) + c.codePointAt(0) | 0
+  s.replaceChildren(...l.has ? [el('img', { src: `/api/${R()}/lines/${i}/frame.jpg?v=${h}`, alt: l.text })] : [el('div', { className: 'cap', textContent: l.text }), el('div', { className: 'scene', textContent: l.picture }), el('div', { className: 'pastehint', textContent: 'Ctrl+V to paste a picture here' })],
+    ...l.marked ? [el('span', { className: 'tag', textContent: 'Gemini marker', title: 'This picture still has Gemini’s sparkle in the corner' })] : [],
+    ...busy ? [el('div', { className: 'busy', textContent: busy })] : [])
+  const e = errors[i], bad = li.querySelector('.bad')
+  bad.hidden = !e; bad.textContent = e ? e.message : ''
+  li.querySelector('.tools').replaceChildren(
+    ...reel.approved ? [el('button', { textContent: l.has ? 'Draw again' : 'Draw', disabled: !!busy, onclick: () => drawLine(i) })] : [],
+    ...l.has && !l.clip ? [el('button', { className: l.marked ? '' : 'quiet', textContent: 'Remove marker', disabled: !!busy, title: (set.clean_now === 'codex' ? 'Codex' : 'ChatGPT') + ' makes a copy without Gemini’s sparkle', onclick: () => cleanLine(i) })] : [],
+    ...e?.blocked ? [el('button', { textContent: 'Reword the scene', disabled: !!busy, onclick: () => rewordLine(i) })] : [],
+    el('button', { className: 'quiet', textContent: 'Copy prompt', onclick: safely(() => copyPrompt(i)) }),
+    el('button', { className: 'quiet', textContent: 'Paste', title: 'Put the picture on the clipboard here (or point at this card and press Ctrl+V)', disabled: !!busy, onclick: () => pasteLine(i) }),
+    el('button', { className: 'quiet', textContent: 'Add picture', title: 'Choose a file. You can also drop a picture on the sheet', onclick: () => { target = i; $('#file').click() } }))
+}
+
+// 4. video
+function drawVideo() {
+  $('#vtitle').textContent = reel.title || reel.quote
+  const src = `/api/${R()}/reel.mp4?v=${reel.video}`
+  $('#video').hidden = $('#download').hidden = !reel.video; $('#novideo').hidden = !!reel.video
+  if (reel.video && $('#video').getAttribute('src') !== src) $('#video').src = src
+  $('#download').href = src + '&download'
+  keep('#post', reel.post)
+  showLog()
+}
+function showLog() {
+  $('#filmlog').hidden = !filmlog.length
+  $('#filmlog').replaceChildren(...filmlog.slice(-8).map(t => el('li', { textContent: t })))
+}
+
+// ---------- the bar at the bottom: what to do next ----------
+function bar() {
+  const say = (t, ...acts) => { $('#say').textContent = t; $('#acts').replaceChildren(...acts) }
+  const main = (textContent, onclick) => el('button', { className: 'main', textContent, onclick })
+  const next = s => main('Next: ' + { story: 'Story', images: 'Images', video: 'Video' }[s] + ' →', () => go(s))
+  $('#progress').hidden = true
+  if (waiting === 'story' || waiting === 'film') return
+  if (step === 'style') {
+    if (!reel.style) return say('Pick the art style for this reel, or make a new one.')
+    return say(`This reel is drawn in “${styleOf()?.name || reel.style}”.`, next('story'))
+  }
+  if (step === 'story') {
+    if (!reel.lines.length) return say(errors.story?.message || (reel.quote.trim() ? 'Next: ChatGPT writes the lines.' : 'Type the quote first.'), main('Write the story', () => writeStory()))
+    if (!reel.approved) {
+      const note = el('input', { placeholder: 'What feels off? For example: line 4 is strange', ariaLabel: 'What feels off?', onkeydown: e => { if (e.key === 'Enter') writeStory(note.value) } })
+      const rv = reel.review, low = rv && !rv.error && !rv.stale && rv.score < 8
+      const text = errors.story?.message || (low ? `The editor gave it ${rv.score}/10. Fix what it found, or say what feels off.` : `Read it from 1 to ${reel.lines.length}. Does it make sense?`)
+      return say(text, note, el('button', { textContent: 'Rewrite', onclick: () => writeStory(note.value) }),
+        low ? el('button', { textContent: 'The text is good', onclick: approve }) : main('The text is good', approve),
+        ...low ? [main('Fix with ChatGPT', () => writeStory(note.value, null, true))] : [])
+    }
+    return say('The story is approved.', el('button', { className: 'quiet', textContent: 'Change the story', onclick: unapprove }), next('images'))
+  }
+  if (step === 'images') {
+    if (!reel.approved) return say('Approve the story before drawing.', main('Go to the story', () => go('story')))
+    if (batch) {
+      const what = batch.kind === 'draw' ? `Drawing. ${reel.lines.length - missing().length} of ${reel.lines.length} pictures are ready.` : `Removing markers. ${plural(marked().length, 'picture')} left.`
+      return say(batch.stop ? 'Stopping when the current picture is done.' : what, el('button', { textContent: 'Stop after this one', disabled: batch.stop, onclick: () => { batch.stop = true; bar() } }))
+    }
+    const m = missing(), k = marked()
+    if (m.length) {
+      const who = el('select', { ariaLabel: 'Draw with', onchange: safely(async () => { set = await api('settings', 'PUT', { draw_with: who.value }); bar() }) },
+        new Option('with Gemini web', 'web', false, set.draw_with === 'web'), new Option('with Gemini key', 'gemini', false, set.draw_with === 'gemini'), new Option('with Codex', 'codex', false, set.draw_with === 'codex'))
+      const why = { web: `Gemini web draws them one by one in its own browser window (${set.web_mode || 'Gemini’s default'} model). Don’t click in that window.`, gemini: 'Google charges for each picture.', codex: 'Codex uses your ChatGPT plan.' }[set.draw_with]
+      return say(`${plural(m.length, 'picture')} to draw. ${why}`, who, main(m.length === 1 ? 'Draw 1 picture' : `Draw ${m.length} pictures`, drawAll))
+    }
+    if (k.length) return say(`All drawn. ${plural(k.length, 'picture')} still ${k.length === 1 ? 'has' : 'have'} Gemini’s marker in the corner.`, el('button', { className: 'quiet', textContent: 'Keep the markers', onclick: () => go('video') }), main(`Remove ${k.length === 1 ? 'the marker' : k.length + ' markers'} with ${set.clean_now === 'codex' ? 'Codex' : 'ChatGPT'}`, cleanAll))
+    return say('All pictures are ready.', next('video'))
+  }
+  // video
+  if (missing().length) return say(`${plural(missing().length, 'picture')} still to draw.`, main('Go to the images', () => go('images')))
+  if (errors.film) return say(errors.film.message, main('Try again', () => makeFilm()))
+  const k = marked().length, warn = k ? ` ${plural(k, 'picture')} still ${k === 1 ? 'has' : 'have'} Gemini’s marker.` : ''
+  if (!reel.video) return say('Claude Code makes the video with a skill. It usually takes 5 to 15 minutes.' + warn, main('Make the video with Claude', () => makeFilm()))
+  say('Your video is ready.' + warn, el('button', { textContent: 'Try another tune', onclick: safely(async () => { change({ seed: Math.floor(Math.random() * 9973) }); makeFilm() }) }), main('Make it again', () => makeFilm()))
+}
+function progress(text, done, total) {
+  $('#say').textContent = text; $('#acts').replaceChildren(); $('#progress').hidden = false
+  const live = $('#review .rvbusy span'); if (live) live.textContent = text
+  if (total) { $('#progress').max = total; $('#progress').value = done } else $('#progress').removeAttribute('value')
+}
+
+// ---------- the work ----------
+async function writeStory(note = '', job, fix = false) {
+  const id = reel.id
+  if (waiting) return
+  if (!job && !reel.quote.trim()) { $('#quote').focus(); return toast('Type the quote first.') }
+  waiting = 'story'; delete errors.story; rvNews = null; steps()
+  const before = snapshot()
+  try {
+    progress(fix ? 'ChatGPT is fixing the story from the review.' : 'ChatGPT is writing. This usually takes a few minutes.')
+    if (!job) { await flush(); job = (await api(R() + '/story', 'POST', { note, fix })).job }
+    drawStoryBusy()
+    await follow(job, j => progress(/review/i.test(j.text || '') ? `${j.text}. ${began(j.began)} so far.`
+      : `ChatGPT is ${fix ? 'fixing the story' : 'writing and checking the facts'}${set.write_with === 'web' ? ' in its browser window (don’t click in it)' : ''}. ${began(j.began)} so far; it usually takes a few minutes.`))
+  } catch (e) { errors.story = e } finally { waiting = null }
+  if (reel.id === id) { const e = errors.story; await refresh(id); if (e) { errors.story = e; bar() } else if (fix || note) news(before, true) }
+  const o = [...$('#reels').options].find(o => o.value === id); if (o && reel.title) o.textContent = reel.title
+}
+const snapshot = () => ({ id: reel.id, score: reel.review && !reel.review.error ? reel.review.score : null, lines: reel.lines.map(l => l.text + '\n' + l.picture) })
+function news(before, fix) {
+  if (reel.id !== before.id) return
+  const changed = reel.lines.map((l, i) => l.text + '\n' + l.picture !== before.lines[i] ? i : -1).filter(i => i >= 0)
+  rvNews = { id: reel.id, from: before.score, to: reel.review && !reel.review.error ? reel.review.score : null, changed, fix, removed: Math.max(0, before.lines.length - reel.lines.length) }
+  if (step === 'story') { drawStory(); $('#review').scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+  toast(fix ? 'The story is fixed and reviewed again.' : 'Reviewed again.')
+}
+function newsBox() {
+  if (waiting === 'story') return el('div', { className: 'rvbusy' }, el('b', { textContent: '● Working: ' }), el('span', { textContent: $('#say').textContent || 'Starting' }))
+  const n = rvNews
+  if (!n || n.id !== reel.id) return null
+  const score = n.from == null || n.to == null ? (n.to == null ? '' : `New score ${n.to}/10.`) : n.to === n.from ? `Score still ${n.to}/10.` : `Score ${n.from} → ${n.to}/10.`
+  const what = !n.fix ? '' : n.changed.length ? ` Changed: line${n.changed.length > 1 ? 's' : ''} ${n.changed.map(i => i + 1).join(', ')} (marked green below).` : ' No line changed.'
+  return el('div', { className: 'rvdone' }, el('b', { textContent: '✓ ' + (n.fix ? 'Fixed and reviewed again. ' : 'Reviewed again. ') }),
+    el('span', { textContent: score + what + (n.removed ? ` ${n.removed} line${n.removed > 1 ? 's' : ''} removed.` : '') +
+      (n.fix && n.from != null && n.to != null && n.to < n.from ? ' The earlier version scored higher: press “Earlier version” to go back to it.' : '') }),
+    el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => { rvNews = null; drawStory() } }))
+}
+let showOld = false   // show a review of an older version anyway
+const goBack = safely(async () => {
+  if (waiting) return
+  await flush(); rvNews = null
+  reel = await api(R() + '/previous', 'POST', {}); drawStory(); steps()
+  toast('Back to the earlier version. Press “Earlier version” again to return.')
+})
+function drawStoryBusy() { if (step === 'story') drawReview() }
+async function reviewStory() {
+  const id = reel.id
+  if (waiting) return
+  waiting = 'story'; delete errors.story; rvNews = null; steps(); drawStoryBusy()
+  const before = snapshot()
+  try {
+    await flush()
+    progress('The editor is reading the story')
+    await follow((await api(R() + '/review', 'POST', {})).job, j => progress(`${j.text || 'The editor is reading the story'}. ${began(j.began)} so far.`))
+  } catch (e) { errors.story = e } finally { waiting = null }
+  if (reel.id === id) { const e = errors.story; await refresh(id); if (e) { errors.story = e; bar() } else news(before, false) }
+}
+const approve = safely(async () => { await flush(); reel = await api(R(), 'PUT', { approved: true }); go('images') })
+const unapprove = safely(async () => { await flush(); reel = await api(R(), 'PUT', { approved: false }); go('story') })
+
+// one picture's background work: drawing it, or removing its marker
+async function lineJob(i, path, label, job, body = {}) {
+  const id = reel.id
+  if (working[i]) return
+  delete errors[i]; working[i] = label; picture(i)
+  try {
+    if (!job) { await flush(); job = (await api(`${R()}/lines/${i}/${path}`, 'POST', body)).job }
+    await follow(job, j => { if (reel.id === id) { working[i] = (j.text || label) + ', ' + began(j.began); const b = step === 'images' && $('#strip').children[i]?.querySelector('.busy'); if (b) b.textContent = working[i] } })
+    const r = await api('reels/' + id); if (reel.id === id) reel.lines[i] = r.lines[i]
+  } catch (e) { if (reel.id === id) errors[i] = e }
+  if (reel.id === id) { delete working[i]; picture(i); steps(); bar() }
+}
+const drawLine = i => lineJob(i, 'draw', 'Drawing')
+const cleanLine = i => lineJob(i, 'clean', 'Removing marker')
+async function run(kind, queue, each, hands) {
+  const b = batch = { kind, stop: false }, id = reel.id; bar(); steps()
+  const fatal = i => errors[i] && !errors[i].blocked                // a sign-in problem or a limit would fail every time
+  if (kind === 'draw' && queue[0] === 0) { await each(queue.shift()); if (fatal(0)) b.stop = true }   // the first picture sets the characters
+  const hand = async () => { while (queue.length && !b.stop && reel.id === id) { const i = queue.shift(); await each(i); if (fatal(i)) b.stop = true } }
+  await Promise.all(Array.from({ length: hands }, hand))
+  batch = null; if (reel.id === id) { steps(); bar() }
+}
+const drawAll = () => run('draw', missing(), drawLine, set.draw_with === 'web' ? 1 : 2)
+const cleanAll = () => run('clean', marked(), cleanLine, set.clean_now === 'codex' ? 2 : 1)
+async function rewordLine(i) {
+  const id = reel.id; delete errors[i]; working[i] = 'ChatGPT is rewording'; picture(i)
+  try { await follow((await api(`${R()}/lines/${i}/reword`, 'POST', {})).job); const r = await api('reels/' + id); if (reel.id === id) reel.lines[i] = r.lines[i] } catch (e) { errors[i] = e }
+  delete working[i]; if (reel.id !== id) return
+  if (step === 'images') $('#strip').children[i].replaceWith(card(i))
+  if (!errors[i]) drawLine(i)
+}
+async function makeFilm(job) {
+  const id = reel.id
+  if (waiting) return
+  waiting = 'film'; delete errors.film; filmlog = []; let failed
+  if (step !== 'video') go('video'); else steps()
+  try {
+    progress('Starting')
+    if (!job) { await flush(); job = (await api(R() + '/film', 'POST', {})).job }
+    await follow(job, j => {
+      const t = j.text || 'Starting'
+      if (filmlog.at(-1) !== t) { filmlog.push(t); if (step === 'video' && reel.id === id) showLog() }
+      progress(`${t} (${began(j.began)})`)
+    })
+  } catch (e) { failed = e } finally { waiting = null }
+  if (reel.id === id) { await refresh(id); if (failed) { errors.film = failed; bar() } }
+}
+const addFile = safely(async (i, file) => { const f = new FormData(); f.append('file', file, file.name || 'pasted.png'); await flush(); reel = await api(`${R()}/lines/${i}/file`, 'POST', f); delete errors[i]; picture(i); steps(); bar(); toast(`Picture ${i + 1} added.`) })
+async function copyPrompt(i) {
+  await flush(); const p = await api(`${R()}/lines/${i}/prompt`)
+  await navigator.clipboard.writeText(p.text)
+  toast('Prompt copied.' + (p.attach.length ? ' Attach, in this order: ' + p.attach.join(', ') + '.' : ''))
+}
+
+// ---------- buttons ----------
+$('#reels').onchange = safely(async e => { await flush(); await flushStyle(); batch && (batch.stop = true); await open(e.target.value) })
+$('#new').onclick = safely(async () => { if (reel) await flush(); const r = await api('reels', 'POST', {}); await list(r.id, 'style') })
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close())
+$('#quote').oninput = e => { change({ quote: e.target.value }); steps(); if (!reel.lines.length) bar() }
+$('#idea').oninput = e => change({ idea: e.target.value })
+$('#post').oninput = e => change({ post: e.target.value })
+$('#characters').oninput = e => change({ characters: e.target.value })
+$('#copypost').onclick = safely(async () => { await navigator.clipboard.writeText($('#post').value); toast('Text copied.') })
+$('#remove').onclick = safely(async () => { if (confirm(`Delete “${reel.title || reel.quote || reel.id}”, with its pictures and video? You can’t undo this.`)) { pending = {}; clearTimeout(saver); await api(R(), 'DELETE'); await list() } })
+$('#file').onchange = e => { if (e.target.files[0]) addFile(target, e.target.files[0]); e.target.value = '' }
+$('#stfile').onchange = e => { addSamples([...e.target.files]); e.target.value = '' }
+$('#stname').oninput = e => { styleChange({ name: e.target.value }); $('#sttitle').textContent = e.target.value }
+$('#stprompt').oninput = e => styleChange({ prompt: e.target.value })
+$('#stnotes').oninput = e => styleChange({ notes: e.target.value })
+$('#stcolour').onchange = e => styleChange({ colour_last: e.target.checked })
+$('#stanalyze').onclick = analyze
+$('#stclose').onclick = safely(async () => { await flushStyle(); editing = null; drawStyles() })
+$('#stuse').onclick = () => useStyle(editing)
+$('#stdelete').onclick = safely(async () => {
+  const st = styles.find(s => s.id === editing)
+  if (!confirm(`Delete the style “${st.name}” and its samples? Reels that use it switch to the first style.`)) return
+  stylePending = null; clearTimeout(styleSaver)
+  await api('styles/' + st.id, 'DELETE'); editing = null; await loadStyles(); await refresh()
+})
+const zone = $('#stsamples')
+zone.ondragover = e => { e.preventDefault(); zone.classList.add('drop') }
+zone.ondragleave = () => zone.classList.remove('drop')
+zone.ondrop = e => { e.preventDefault(); zone.classList.remove('drop'); addSamples([...e.dataTransfer.files].filter(f => f.type.startsWith('image/'))) }
+// pictures on the clipboard: some apps fill `files`, others only `items`
+function clipFiles(dt) {
+  const files = [...dt.files]
+  if (!files.length) for (const it of dt.items || []) if (it.kind === 'file') { const f = it.getAsFile(); if (f) files.push(f) }
+  return files.filter(f => /^(image|video)\//.test(f.type))
+}
+// the Paste button: reads the clipboard directly (the browser may ask once for permission)
+async function clipboardPictures(where) {
+  let items
+  try { items = await navigator.clipboard.read() } catch { toast(`The browser didn’t allow reading the clipboard. Click ${where} and press Ctrl+V instead.`); return [] }
+  const files = []
+  for (const it of items) {
+    const type = it.types.find(t => t.startsWith('image/'))
+    if (type) { const b = await it.getType(type); files.push(new File([b], 'pasted.' + type.split('/')[1], { type })) }
+  }
+  if (!files.length) toast('There’s no picture on the clipboard. Copy one first (for example right-click a picture, Copy image).')
+  return files
+}
+const pasteSamples = safely(async () => { const files = await clipboardPictures('in the samples box'); if (files.length) addSamples(files) })
+const pasteLine = safely(async i => { const [f] = await clipboardPictures('the picture'); if (f) addFile(i, f) })
+document.onpaste = e => {
+  const files = clipFiles(e.clipboardData)
+  if (!files.length || !reel || document.querySelector('dialog[open]')) return
+  e.preventDefault()
+  if (step === 'style') return editing ? addSamples(files.filter(f => f.type.startsWith('image/'))) : toast('Open a style with Edit, then paste its sample pictures.')
+  if (step !== 'images' || target == null || !reel.lines[target]) return toast('Go to Images, point at the picture you want to replace, then paste.')
+  if (working[target]) return toast(`Picture ${target + 1} is busy. Wait for it to finish, then paste.`)
+  addFile(target, files[0])
+}
+
+// ---------- settings ----------
+$('#settings').onclick = safely(async () => {
+  set = await api('settings')
+  $('#skey').value = ''; $('#skey').placeholder = set.has_key ? 'Saved, ends in ' + set.key_end : 'Paste your key'
+  $('#sforget').hidden = !set.has_key
+  $('#sdraw').value = set.draw_with; $('#swrite').value = set.write_with; $('#sreview').value = set.review_with; $('#sclaude-model').value = set.claude_model; $('#sclean').value = set.clean_with; $('#smode').value = set.web_mode
+  for (const k of SITES) for (const [f, key] of Object.entries(SITE_FIELDS)) { $(`#s${k}-${f}`).value = set[`${k}_${key}`]; if (f === 'port') $(`#s${k}-port`).placeholder = set.ports[k] }
+  $('#ssize').value = set.picture_size; $('#sname').value = set.page_name; $('#svideo').value = set.video_prompt
+  $('#smodel').replaceChildren(new Option('Best one for this key', ''), ...set.gemini_model ? [new Option(set.gemini_model, set.gemini_model, true, true)] : [])
+  const rows = { '#sweb-gemini': 'the Gemini browser', '#sweb-chatgpt': 'the ChatGPT browser', '#scodex': 'Codex', '#sclaude': 'Claude Code', '#sgemini': 'the Gemini key' }
+  for (const [s, n] of Object.entries(rows)) { $(s).className = 'state'; $(s).textContent = 'Checking ' + n }
+  $('#setbox').showModal()
+  const c = await api('check')
+  const show = (s, ok, text) => { $(s).className = 'state ' + (ok ? 'ok' : 'no'); $(s).textContent = text }
+  for (const k of SITES) show('#sweb-' + k, c.web[k].ok, c.web[k].text)
+  show('#scodex', c.codex.ok, 'Codex (optional): ' + c.codex.text)
+  show('#sclaude', c.claude.ok, 'Claude Code, for the video: ' + c.claude.text)
+  show('#sgemini', c.gemini.ok, 'Gemini key (optional): ' + (c.gemini.ok ? 'Ready' : c.gemini.text))
+  if (!set.has_key) $('#sgemini').className = 'state'
+  $('#smodel').replaceChildren(new Option('Best one for this key' + (c.gemini.models[0] ? ` (${c.gemini.models[0]})` : ''), ''), ...c.gemini.models.map(m => new Option(m, m, false, m === set.gemini_model)))
+})
+document.querySelectorAll('[data-signin]').forEach(b => b.onclick = safely(async () => {
+  const k = b.dataset.signin, name = k === 'gemini' ? 'Gemini' : 'ChatGPT'
+  await saveSettings()          // so a changed browser or profile is the one that opens
+  b.disabled = true; try { await api('browser/' + k, 'POST', {}); toast(`${name} is open in its browser. Sign in there once, then come back.`) } finally { b.disabled = false }
+}))
+$('#sforget').onclick = safely(async () => { set = await api('settings', 'PUT', { forget_key: true }); $('#skey').placeholder = 'Paste your key'; $('#sforget').hidden = true; toast('Key removed.') })
+$('#sreset').onclick = () => $('#svideo').value = set.default_video_prompt
+async function saveSettings() {
+  const b = { gemini_key: $('#skey').value, gemini_model: $('#smodel').value, picture_size: $('#ssize').value, page_name: $('#sname').value, draw_with: $('#sdraw').value,
+    write_with: $('#swrite').value, review_with: $('#sreview').value, claude_model: $('#sclaude-model').value, clean_with: $('#sclean').value, web_mode: $('#smode').value, video_prompt: $('#svideo').value }
+  for (const k of SITES) for (const [f, key] of Object.entries(SITE_FIELDS)) b[`${k}_${key}`] = $(`#s${k}-${f}`).value
+  set = await api('settings', 'PUT', b)
+}
+$('#setbox form').onsubmit = safely(async e => {
+  e.preventDefault(); const name = $('#sname').value
+  await saveSettings()
+  $('#setbox').close(); if (reel) { if (reel.page_name !== name) { await flush(); await api(R(), 'PUT', { page_name: name }) } await refresh() } toast('Settings saved.')
+})
+addEventListener('beforeunload', () => { if (reel && Object.keys(pending).length) fetch('/api/' + R(), { method: 'PUT', keepalive: true, headers: { 'X-Reel-Desk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(pending) }) })
+safely(async () => { [set] = await Promise.all([api('settings'), loadStyles()]); const [id, s] = location.hash.slice(1).split('/'); await list(id, s) })()

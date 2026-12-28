@@ -1,0 +1,92 @@
+{
+ "id": "braver-in-diapers",
+ "title": "You were braver in diapers",
+ "quote": "Stay hungry. Stay foolish.",
+ "idea": "",
+ "approved": true,
+ "page_name": "Quiet Fuel",
+ "seed": 4,
+ "colour_last": true,
+ "characters": "BABY: chubby, striped shirt and diaper, big round nose, one single curl of hair. MAN: the same person thirty years later, same nose and curl, balding, black suit. CAT: big, grumpy, fluffy black cat.",
+ "credit": "Whole Earth Catalog",
+ "lines": [
+  {
+   "text": "You used to fall 17 times an hour.",
+   "picture": "The baby has just fallen flat on his face on the floor, arms and legs spread out. The big black cat sits beside him, looking down, unimpressed. The cat is the big black shape.",
+   "motion": "breathe",
+   "mood": "playful",
+   "sound": "thud"
+  },
+  {
+   "text": "You looked ridiculous.",
+   "picture": "The baby stands on wobbly legs, arms out wide, a cooking pot on his head like a helmet, very proud. The cat leans away in alarm. The cat is the big black shape.",
+   "motion": "wobble",
+   "mood": "playful",
+   "sound": "clang"
+  },
+  {
+   "text": "You didn’t care. You wanted that cookie.",
+   "picture": "Seen from the side, the baby stares up with determined eyes at one cookie on the edge of a very tall black table, one hand reaching. The table is the big black shape.",
+   "motion": "hop",
+   "mood": "playful",
+   "sound": "ding"
+  },
+  {
+   "text": "So you learned to walk.",
+   "picture": "The baby walks proudly across the page, chest out, a cookie held high like a trophy. The cat walks behind him, copying his walk. The cat is the big black shape.",
+   "motion": "wobble",
+   "mood": "playful",
+   "sound": "steps"
+  },
+  {
+   "text": "Now you fail once,",
+   "picture": "The man sits on the ground beside a fallen bicycle, one wheel still spinning, looking embarrassed. His suit is the big black shape.",
+   "motion": "still",
+   "mood": "sad",
+   "sound": "crash"
+  },
+  {
+   "text": "and you never try again.",
+   "picture": "The man slumps in an armchair with a TV remote, bored. Behind him the bicycle hangs on the wall covered in cobwebs, a spider on the seat. His suit is the big black shape.",
+   "motion": "breathe",
+   "mood": "sad",
+   "sound": "none"
+  },
+  {
+   "text": "You were braver in diapers.",
+   "picture": "The man sits on the floor with an old photo album open on his knees, a little ashamed. The cat sits next to him and stares at him.",
+   "motion": "breathe",
+   "mood": "tender",
+   "sound": "none"
+  },
+  {
+   "text": "Stay hungry.",
+   "picture": "Seen from the side, the man leans forward and stares with determined eyes at the bicycle, one hand reaching. A cookie sits on the bicycle seat. His suit is the big black shape.",
+   "motion": "hop",
+   "mood": "windup",
+   "sound": "none"
+  },
+  {
+   "text": "Stay foolish.",
+   "picture": "The man rides the bicycle badly, legs sticking out, the cooking pot on his head, a cookie in his mouth, laughing. The cat runs away in panic. Red bicycle, yellow sun top right, green ground.",
+   "motion": "wobble",
+   "mood": "finale",
+   "sound": "ring"
+  }
+ ],
+ "post": "Toddlers fall about 17 times an hour. None of them decide \"walking isn't for me.\"\n\nWhat did you quit after failing once? 👇\n\n\"Stay hungry. Stay foolish.\" – Whole Earth Catalog\n\n#lifequotes #cartoon #motivation",
+ "checks": [
+  {
+   "claim": "Toddlers fall 17 times an hour",
+   "verdict": "true",
+   "note": "Average for 12 to 19 month olds in free play. Adolph et al., Psychological Science, 2012.",
+   "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3591461"
+  },
+  {
+   "claim": "\"Stay hungry. Stay foolish.\"",
+   "verdict": "true",
+   "note": "Steve Jobs quoted it in 2005; it comes from the back cover of the Whole Earth Catalog.",
+   "url": ""
+  }
+ ]
+}

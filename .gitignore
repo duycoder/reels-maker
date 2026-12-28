@@ -1,0 +1,14 @@
+settings.json
+.venv/
+__pycache__/
+reels/*/work/
+reels/*/old/
+browser-profile*/
+browser-shots/
+reels/*/claude-video/
+incoming-*
+# your own reels and styles stay on this computer; the two sample reels are used by the tests
+reels/*
+!reels/braver-in-diapers/
+!reels/be-yourself/
+styles/

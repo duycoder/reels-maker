@@ -1,0 +1,92 @@
+{
+ "id": "be-yourself",
+ "title": "You have a special voice for the phone",
+ "quote": "Be yourself; everyone else is already taken",
+ "idea": "We act like a different person for everyone we meet.",
+ "approved": true,
+ "page_name": "Quiet Fuel",
+ "seed": 7,
+ "colour_last": true,
+ "characters": "WOMAN: about 35, egg-shaped head, long drooping nose, tiny dot eyes close together, one big messy hair bun on top with a pencil stuck in it, slightly round body. Outside she wears a long black coat. At home she wears old striped pajamas. CAT: big, grumpy, fluffy black cat. MASKS: plain white oval masks on sticks, all with the same big fake smile.",
+ "credit": "",
+ "lines": [
+  {
+   "text": "You have a special voice for the phone.",
+   "picture": "The woman in her striped pajamas and slippers, hair a mess, talks into an old telephone with one little finger raised, chin high, like a queen. The cat sits beside her and stares in disbelief. The cat is the big black shape.",
+   "motion": "wobble",
+   "mood": "playful",
+   "sound": "ring"
+  },
+  {
+   "text": "A special laugh for the boss.",
+   "picture": "The woman and two coworkers laugh far too hard beside an enormous boss in a black suit who has just told a joke. She wipes away a fake tear. The boss's suit is the big black shape.",
+   "motion": "laugh",
+   "mood": "playful",
+   "sound": "laugh"
+  },
+  {
+   "text": "A special smile for photos.",
+   "picture": "The woman holds her phone at arm's length and makes a huge stiff fake grin for a selfie at a restaurant table, a bowl of noodles going cold in front of her. Her black coat is the big black shape.",
+   "motion": "shake",
+   "mood": "playful",
+   "sound": "ding"
+  },
+  {
+   "text": "By 6 p.m. you’re exhausted.",
+   "picture": "The woman in her black coat is asleep on a bus seat, mouth open, hugging a shopping bag full of smiling masks. Her coat is the big black shape.",
+   "motion": "breathe",
+   "mood": "sad",
+   "sound": "none"
+  },
+  {
+   "text": "Not from work. From acting.",
+   "picture": "The woman in her black coat stands at her front door and pulls one last smiling mask off her face. Underneath, her real face looks very tired. Her coat is the big black shape.",
+   "motion": "still",
+   "mood": "sad",
+   "sound": "none"
+  },
+  {
+   "text": "Then you get home and stop.",
+   "picture": "The woman in her striped pajamas sits on the floor eating noodles straight from the pot, relaxed. A pile of masks lies in the corner. The cat watches from an armchair. The cat is the big black shape.",
+   "motion": "breathe",
+   "mood": "tender",
+   "sound": "none"
+  },
+  {
+   "text": "The cat only likes this one.",
+   "picture": "The woman in her striped pajamas sits on the floor, the big cat asleep on her lap with a tiny smile. She looks down, surprised and touched. The cat is the big black shape.",
+   "motion": "breathe",
+   "mood": "tender",
+   "sound": "none"
+  },
+  {
+   "text": "Be yourself.",
+   "picture": "Morning. The woman in her black coat walks out of her front door. The smiling masks hang on hooks by the door, left behind. The cat walks out in front of her. Her coat is the big black shape.",
+   "motion": "wobble",
+   "mood": "windup",
+   "sound": "steps"
+  },
+  {
+   "text": "Everyone else is already taken.",
+   "picture": "The woman walks happily through a crowd of pale grey people who all wear the same smiling mask. Only she has her real face. The cat struts beside her. Red scarf, yellow sun in the top right, green trees.",
+   "motion": "wobble",
+   "mood": "finale",
+   "sound": "none"
+  }
+ ],
+ "post": "You have a voice for the phone. A laugh for the boss. A smile for photos.\n\nWhich one makes you the most tired? 👇\n\n#lifequotes #cartoon #beyourself",
+ "checks": [
+  {
+   "claim": "Faking emotions at work goes with burnout",
+   "verdict": "true",
+   "note": "Hülsheger and Schewe, 2011: a review of 95 studies.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/21728441/"
+  },
+  {
+   "claim": "Oscar Wilde said this",
+   "verdict": "false",
+   "note": "No evidence he did. Nobody knows who said it first, so leave his name out.",
+   "url": "https://quoteinvestigator.com/2014/01/20/be-yourself/"
+  }
+ ]
+}

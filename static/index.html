@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reel desk</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='8' y='3' width='16' height='26' rx='2' fill='white' stroke='black' stroke-width='2.5'/><path d='M12 21q4-9 8 0' fill='none' stroke='%231764a5' stroke-width='3' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <strong class="brand">Reel desk</strong>
+  <label class="pick"><span class="sr">Reel</span><select id="reels"></select></label>
+  <button id="new">New reel</button>
+  <button id="remove" class="quiet" hidden>Delete this reel</button>
+  <span class="grow"></span>
+  <button id="settings" class="quiet">Settings</button>
+</header>
+
+<nav id="steps" aria-label="Steps" hidden>
+  <ol>
+    <li><button data-step="style"><span class="n">1</span><span class="t">Art style</span><span class="s"></span></button></li>
+    <li><button data-step="story"><span class="n">2</span><span class="t">Story</span><span class="s"></span></button></li>
+    <li><button data-step="images"><span class="n">3</span><span class="t">Images</span><span class="s"></span></button></li>
+    <li><button data-step="video"><span class="n">4</span><span class="t">Video</span><span class="s"></span></button></li>
+  </ol>
+</nav>
+
+<main id="main" hidden>
+  <!-- 1. art style -->
+  <section id="p-style" class="panel">
+    <div class="head"><h1>Art style</h1><p class="hint">Every picture of this reel is drawn in the style you pick. Make a new one from a prompt, or from sample pictures that Gemini studies for you.</p></div>
+    <ul id="stylegrid" class="stylegrid"></ul>
+    <div id="styleedit" class="styleedit" hidden>
+      <div class="row"><h2 id="sttitle">Edit style</h2><span class="grow"></span><button id="stclose" class="quiet">Close</button></div>
+      <label for="stname">Name</label><input id="stname">
+      <p class="label" id="stsl">Sample pictures <span class="soft">(up to 6; drop or paste them here)</span></p>
+      <div id="stsamples" class="samples" role="group" aria-labelledby="stsl"></div>
+      <div class="row analyze"><button id="stanalyze">Analyse the samples with Gemini</button><span class="hint" id="stsay">Gemini looks at the samples and writes the style prompt below.</span></div>
+      <label for="stprompt">Style prompt</label><textarea id="stprompt" rows="9" placeholder="Describe the style: medium, line, colours, shading, faces, background, texture."></textarea>
+      <label for="stnotes">Notes for the story writer <span class="soft">(optional)</span></label><textarea id="stnotes" rows="3" placeholder="For example: name two or three colours in every scene."></textarea>
+      <label class="check"><input type="checkbox" id="stcolour"> Black and white, with colour only in the last picture</label>
+      <div class="row foot"><button id="stdelete" class="quiet">Delete this style</button><span class="grow"></span><button id="stuse" class="main">Use this style</button></div>
+    </div>
+  </section>
+
+  <!-- 2. story -->
+  <section id="p-story" class="panel" hidden>
+    <div class="storytop">
+      <div>
+        <label for="quote">Quote</label><textarea id="quote" class="quotebox" rows="2" placeholder="Be yourself; everyone else is already taken"></textarea>
+        <label for="idea">Your own idea <span class="soft">(optional)</span></label><textarea id="idea" rows="2" placeholder="Make it about people who are always late"></textarea>
+      </div>
+      <div class="storyinfo">
+        <h2 id="title"></h2>
+        <p id="storyidea"></p>
+        <p id="facts" class="soft"></p>
+      </div>
+    </div>
+    <section id="review" class="review" hidden></section>
+    <ol id="lines" class="lines"></ol>
+    <section class="under" id="storyunder">
+      <div id="checks"></div>
+      <div id="cast"><h2><label for="characters">Characters</label></h2>
+        <textarea id="characters" rows="5"></textarea>
+        <p class="hint">Every picture is drawn from this description, so faces and clothes stay the same.</p>
+      </div>
+    </section>
+  </section>
+
+  <!-- 3. images -->
+  <section id="p-images" class="panel" hidden>
+    <p id="imgnote" class="note" hidden></p>
+    <ol id="strip"></ol>
+  </section>
+
+  <!-- 4. video -->
+  <section id="p-video" class="panel" hidden>
+    <div class="finish">
+      <div class="screen"><video id="video" controls playsinline preload="metadata" hidden></video><div id="novideo" class="novideo">No video yet</div></div>
+      <div class="post">
+        <h2 id="vtitle"></h2>
+        <label for="post">Text for the Facebook post</label>
+        <textarea id="post" rows="9"></textarea>
+        <div class="row"><button id="copypost">Copy text</button><a class="button" id="download" hidden>Download video</a></div>
+        <p class="hint">If Facebook asks whether this is made with AI, say yes.</p>
+        <ol id="filmlog" class="log" hidden></ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="bar" hidden>
+  <p id="say" role="status"></p>
+  <progress id="progress" hidden></progress>
+  <div id="acts" class="row"></div>
+</div>
+
+<dialog id="setbox"><form method="dialog">
+  <h2>Settings</h2>
+  <p class="state" id="scodex"></p>
+  <p class="state" id="sclaude"></p>
+  <p class="state" id="sgemini"></p>
+
+  <h3>Who does what</h3>
+  <div class="two">
+    <div><label for="swrite">Write the story with</label><select id="swrite"><option value="web">ChatGPT on the web</option><option value="codex">Codex</option></select></div>
+    <div><label for="sdraw">Draw pictures with</label><select id="sdraw"><option value="web">Gemini on the web</option><option value="gemini">Gemini with a key (paid per picture)</option><option value="codex">Codex</option></select></div>
+    <div><label for="sreview">Review the story with</label><select id="sreview"><option value="claude">Claude (Claude Code sign-in)</option><option value="chatgpt">ChatGPT on the web (a new chat)</option><option value="gemini">Gemini on the web</option><option value="codex">Codex</option></select></div>
+    <div><label for="sclaude-model">Claude model for reviews</label><select id="sclaude-model"><option value="opus">Opus, the sharpest</option><option value="sonnet">Sonnet, faster</option><option value="haiku">Haiku, fastest</option></select></div>
+    <div><label for="sclean">Remove Gemini’s marker with</label><select id="sclean"><option value="auto">Codex if installed, else ChatGPT</option><option value="web">ChatGPT on the web</option><option value="codex">Codex</option></select></div>
+    <div><label for="smode">Gemini model to pick</label><input id="smode" placeholder="Helium, or Neon Cao"></div>
+  </div>
+
+  <p class="hint">The model's name as Gemini's menu shows it: Helium is fast, Neon thinks deeper. Add a thinking level after it, like “Neon Cao”. Leave it empty to keep Gemini's own choice.</p>
+
+  <h3>Browsers</h3>
+  <p class="hint">Gemini and ChatGPT each run in a browser with your own sign-in. If a browser is already open on the port (for example vidgen’s), the app uses it as it is. Otherwise it starts that browser with the profile below. Each site needs its own port.</p>
+  <fieldset class="site"><legend>Gemini</legend>
+    <p class="state" id="sweb-gemini"></p>
+    <div class="two">
+      <div><label for="sgemini-path">Browser</label><input id="sgemini-path" placeholder="Chrome or Edge, found by itself"></div>
+      <div><label for="sgemini-port">Debugging port</label><input id="sgemini-port" inputmode="numeric"></div>
+      <div><label for="sgemini-data">Profile folder</label><input id="sgemini-data" placeholder="This app's own folder"></div>
+      <div><label for="sgemini-profile">Profile name</label><input id="sgemini-profile" placeholder="Default"></div>
+    </div>
+    <div class="row"><button type="button" data-signin="gemini">Open Gemini to sign in</button></div>
+  </fieldset>
+  <fieldset class="site"><legend>ChatGPT</legend>
+    <p class="state" id="sweb-chatgpt"></p>
+    <div class="two">
+      <div><label for="schatgpt-path">Browser</label><input id="schatgpt-path" placeholder="Chrome or Edge, found by itself"></div>
+      <div><label for="schatgpt-port">Debugging port</label><input id="schatgpt-port" inputmode="numeric"></div>
+      <div><label for="schatgpt-data">Profile folder</label><input id="schatgpt-data" placeholder="This app's own folder"></div>
+      <div><label for="schatgpt-profile">Profile name</label><input id="schatgpt-profile" placeholder="Default"></div>
+    </div>
+    <div class="row"><button type="button" data-signin="chatgpt">Open ChatGPT to sign in</button></div>
+  </fieldset>
+
+  <details><summary>Gemini key (optional)</summary>
+    <label for="skey">Gemini key</label><input id="skey" type="password" autocomplete="off" spellcheck="false">
+    <p class="hint">With a key, style analysis uses it, and you can draw with Gemini without the browser (paid per picture). Get one at aistudio.google.com. It stays in settings.json on this computer.</p>
+    <div class="two">
+      <div><label for="smodel">Picture model</label><select id="smodel"></select></div>
+      <div><label for="ssize">Picture size</label><select id="ssize"><option value="1K">1K, cheapest</option><option value="2K">2K, sharper</option></select></div>
+    </div>
+    <p><button type="button" class="quiet" id="sforget">Forget the key</button></p>
+  </details>
+
+  <h3>Video</h3>
+  <label for="sname">Page name on the video</label><input id="sname">
+  <label for="svideo">What Claude is asked to do</label><textarea id="svideo" rows="9"></textarea>
+  <p class="hint">Claude Code runs this in the reel's claude-video folder, with the frames, music.wav and brief.json ready. <code>{page_name}</code> is replaced by the page name.</p>
+  <div class="row"><button type="button" class="quiet" id="sreset">Use the original instructions</button><span class="grow"></span><button type="button" data-close>Cancel</button><button class="main" id="ssave">Save settings</button></div>
+</form></dialog>
+
+<div id="toast" role="alert" hidden></div>
+<input type="file" id="file" accept="image/*,video/mp4" aria-label="Picture or clip" hidden>
+<input type="file" id="stfile" accept="image/*" multiple aria-label="Sample pictures" hidden>
+<script src="/static/app.js"></script>
+</body>
+</html>
