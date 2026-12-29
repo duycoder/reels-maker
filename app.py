@@ -1,4 +1,4 @@
-"""Reel desk. Start it, then open http://localhost:8917"""
+"""Reel desk. Start it, then open http://localhost:18917"""
 import base64
 import json
 import os
@@ -29,7 +29,7 @@ from makers import Problem
 HERE = Path(__file__).resolve().parent
 REELS = Path(os.environ.get("REEL_FOLDER", HERE / "reels"))
 SETTINGS = Path(os.environ.get("REEL_SETTINGS", HERE / "settings.json"))
-PORT = int(os.environ.get("REEL_PORT", 8917))
+PORT = int(os.environ.get("REEL_PORT", 18917))         # above 15000: Windows keeps changing blocks of lower ports for Hyper-V and WSL
 DEFAULT_STYLE = (HERE / "style" / "style.txt").read_text(encoding="utf-8")
 BROWSER_KEYS = ("browser_path", "cdp_port", "user_data_dir", "profile")
 DRAW_HEAD = "Generate one image from this description. Tall vertical 9:16 (phone screen). Only return the image, no explanation.\n\n"
@@ -60,7 +60,7 @@ ACTIONS = dict(
     open_browser="Open {site} to sign in", new_style="New style", put_style="Edit style {sid}", delete_style="Delete style {sid}", add_sample="Add samples to style {sid}",
     remove_sample="Remove {name} from style {sid}", analyze_style="Analyse style {sid}", new_reel="New reel", put_reel="Save changes", delete_reel="Delete the reel",
     story="Write the story", previous="Switch to the earlier version", review="Review the story", draw="Draw picture {n}", clean="Remove marker from picture {n}",
-    reword="Reword scene {n}", animate="Animate picture {n} with Flow", still="Go back to the still picture {n}", add_file="Add a file to line {n}", make_film="Make the video", prompt="Copy the prompt of picture {n}", put_settings="Save settings",
+    reword="Reword scene {n}", animate="Animate picture {n} with Flow", still="Go back to the still picture {n}", add_file="Add a file to line {n}", make_film="Make the video", new_music="Change the music", music_back="Go back to the earlier music", add_music="Add a music file", prompt="Copy the prompt of picture {n}", put_settings="Save settings",
     check="Check the connections")
 opened = dict(reel="")
 
@@ -239,7 +239,9 @@ def view(rid):
         r["style"] = styles.default_id() if r["lines"] else ""          # reels made before the style library
     if r.get("vi"):
         r["vi"]["stale"] = r["vi"].get("of") != makers.story_key(r) if r["lines"] else True
-    r["video"] = stamp(f / "reel.mp4")
+    r["video"], r["video_before"] = stamp(f / "reel.mp4"), stamp(f / "reel-before.mp4")
+    r["music"] = dict(dict(mode="tune", wish="", start=0), **(r.get("music") or {}), file=(r.get("music") or {}).get("name", "") if film.music_file(f) else "")
+    r["score"] = dict(about=r["score"].get("about", ""), fits=r["score"].get("beats") == beats) if r.get("score") else None
     r["seconds"] = round(film.timing(r)[0] * sum(film.timing(r)[1]), 1) if r["lines"] else 0
     r["busy"] = {j["what"]: k for k, j in jobs.items() if j["reel"] == rid and j["state"] == "running"}
     return r
@@ -473,6 +475,14 @@ def put_reel(rid):
     b = request.get_json()
 
     def change(r):
+        if isinstance(b.get("music"), dict):
+            m = r.setdefault("music", {})
+            if b["music"].get("mode") in ("tune", "story", "file"):
+                m["mode"] = b["music"]["mode"]
+            if "wish" in b["music"]:
+                m["wish"] = str(b["music"]["wish"])[:2000]
+            if "start" in b["music"]:
+                m["start"] = max(0.0, float(b["music"]["start"] or 0))
         for k in ("title", "characters", "post", "page_name", "credit", "quote", "idea"):
             if k in b:
                 r[k] = str(b[k])
@@ -558,15 +568,18 @@ def directions(rid):
         r = film.load(folder(rid))
         if not r["quote"].strip():
             raise Problem("Type the quote first.")
-        old = r.get("directions") or {}
-        avoid = (old.get("avoid", []) + [d["title"] + ": " + d["premise"] for d in old.get("items", [])]) if old.get("quote") == r["quote"] else []
-        if r["lines"] and r.get("summary") and not old.get("open"):
+        old, idea = r.get("directions") or {}, r.get("idea", "").strip()
+        same = old.get("quote") == r["quote"] and old.get("idea", "") == idea         # another quote or idea of your own: what was turned down before no longer counts
+        avoid = (old.get("avoid", []) + [d["title"] + ": " + d["premise"] for d in old.get("items", [])]) if same else []
+        if r["lines"] and r.get("summary") and not old.get("open") and (same or not old):
             avoid.append((r.get("title") or "The current story") + ": " + r["summary"])
         avoid = list(dict.fromkeys(avoid))[-16:]
         chat = dict(url="", quote=r["quote"], style=makers.style_words(style_of(r)), comments=[])
-        got = makers.propose_directions(r["quote"], r.get("idea", ""), style_of(r), avoid, asker(settings(), lambda t: j.update(text=t), chat))
+        if idea:
+            desklog.say(f"Your own idea goes along ({len(idea.split())} words)")
+        got = makers.propose_directions(r["quote"], idea, style_of(r), avoid, asker(settings(), lambda t: j.update(text=t), chat))
         desklog.say(f"{len(got['items'])} directions: " + " | ".join(d["title"] for d in got["items"]))
-        save(rid, lambda r: r.update(directions=dict(got, quote=r["quote"], avoid=avoid, chat=chat, open=True)))
+        save(rid, lambda r: r.update(directions=dict(got, quote=r["quote"], idea=idea, avoid=avoid, chat=chat, open=True)))
     return start(rid, "story", work)
 
 
@@ -832,10 +845,102 @@ def make_film(rid):
 
     def work(j):
         j.update(text="Getting the pictures ready for Claude", began=time.time())
+        composer = None
+        if (r.get("music") or {}).get("mode") == "story":                       # the music is written while others plan the acting
+            who, wrong = desklog.current(), []
+
+            def write_music():
+                desklog.tag(who)
+                try:
+                    compose(rid)
+                except Exception as e:
+                    wrong.append(e)
+            composer = threading.Thread(target=write_music, daemon=True)
+            composer.start()
         direct(f, brief(f), r, lambda t: j.update(text=t))
+        if composer:
+            if composer.is_alive():
+                j["text"] = "Claude is writing the music"
+            composer.join()
+            if wrong:
+                fits = (film.load(f).get("score") or {}).get("beats") == film.timing(film.load(f))[1]
+                desklog.say(f"No new music: {wrong[0]}. The video gets {'the music from before' if fits else 'the simple tune'}.")
         render(f, lambda t: j.update(text=t))
+        (f / "reel-before.mp4").unlink(missing_ok=True)                          # it belongs to the pictures from before
         desklog.say(f"Video saved: {f / 'reel.mp4'}, {(f / 'reel.mp4').stat().st_size / 1e6:.1f} MB")
     return start(rid, "film", work)
+
+
+def compose(rid, change=False):
+    """Claude writes the music of this reel. change: start from the music there is now."""
+    s, r = settings(), film.load(folder(rid))
+    b, beats = film.timing(r)
+    now = r.get("score") if change and (r.get("score") or {}).get("beats") == beats else None
+    got = makers.write_score(r, beats, b, lambda p, schema: makers.ask_claude(p, schema, s["claude_model"], timeout=900), ((r.get("music") or {}).get("wish") or "").strip(), now)
+    save(rid, lambda r: r.update(score=got))
+    desklog.say(f"Music written: {got['about']}")
+
+
+@app.post("/api/reels/<rid>/music")
+def new_music(rid):
+    """Other music under the finished video, without drawing it again. A short wait instead of a long one."""
+    f = folder(rid)
+    if not (f / "reel.mp4").exists():
+        raise Problem("Make the video first. After that the music can be changed on its own.")
+
+    def work(j):
+        r = film.load(f)
+        mode = (r.get("music") or {}).get("mode", "tune")
+        if mode == "file" and not film.music_file(f):
+            raise Problem("Choose a music file first.")
+        if mode == "story":
+            j["text"] = "Claude is writing the music"
+            compose(rid, change=True)
+        j["text"] = "Playing it under the video"
+        try:
+            acting = film.read_acting(f, lambda t: None)
+        except Exception:
+            acting = None                                                       # an older video without Claude's acting
+        try:
+            film.new_sound(f, acting)
+        except ValueError as e:
+            raise Problem(str(e))
+    return start(rid, "film", work)
+
+
+@app.post("/api/reels/<rid>/music/back")
+def music_back(rid):
+    """The video as it sounded before; again to come back."""
+    f = folder(rid)
+    old, now, tmp = f / "reel-before.mp4", f / "reel.mp4", f / "reel-swap.mp4"
+    with lock:
+        if not old.exists():
+            raise Problem("There is no earlier music.")
+        os.replace(now, tmp)
+        os.replace(old, now)
+        os.replace(tmp, old)
+        os.utime(now)
+    return jsonify(view(rid))
+
+
+@app.post("/api/reels/<rid>/music/file")
+def add_music(rid):
+    f, up = folder(rid), request.files.get("file") or abort(400)
+    kind = Path(up.filename).suffix.lower()
+    if kind not in (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"):
+        raise Problem("Choose a music file: MP3, WAV, M4A, OGG or FLAC.")
+    tmp = f / f"incoming-music{kind}"
+    up.save(tmp)
+    try:
+        film.score.decode(tmp, ("-t", "2"))
+    except ValueError:
+        tmp.unlink(missing_ok=True)
+        raise Problem("This app can't read that music file.")
+    for p in f.glob("music.*"):
+        p.unlink()
+    os.replace(tmp, f / f"music{kind}")
+    save(rid, lambda r: r.setdefault("music", {}).update(mode="file", name=Path(up.filename).name))
+    return jsonify(view(rid))
 
 
 def direct(f, work_dir, r, say):

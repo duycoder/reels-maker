@@ -50,12 +50,13 @@
     <div class="storytop">
       <div>
         <label for="quote">Quote</label><textarea id="quote" class="quotebox" rows="2" placeholder="Be yourself; everyone else is already taken"></textarea>
-        <label for="idea">Your own idea <span class="soft">(optional)</span></label><textarea id="idea" rows="2" placeholder="Make it about people who are always late"></textarea>
+        <label for="idea">Your own idea <span class="soft">(optional)</span></label><textarea id="idea" rows="3" placeholder="A subject (people who are always late), or your whole story"></textarea>
+        <p class="hint">Viết cả câu chuyện thì 4 hướng đều kể đúng chuyện đó, chỉ khác cách kể. Viết một chủ đề thì 4 hướng là 4 chuyện khác nhau về chủ đề đó.</p>
       </div>
       <div class="storyinfo">
         <h2>Hướng truyện · Direction</h2>
         <p>ChatGPT đưa ra 4 hướng truyện ngắn, mỗi hướng là cả câu chuyện trong 2–3 câu và điểm bất ngờ. Chọn một hướng, rồi ở bước Story nó viết chi tiết.</p>
-        <p class="soft">ChatGPT proposes four short directions, avoiding the quote's obvious, literal picture. Pick one; the Story step writes it in full.</p>
+        <p class="soft">ChatGPT proposes four short directions, avoiding the quote's obvious, literal picture. If you typed your own story, all four tell that story. Pick one; the Story step writes it in full.</p>
       </div>
     </div>
     <section id="directions" class="directions" hidden></section>
@@ -106,6 +107,8 @@
         <div class="row"><button id="copypost">Copy text</button><a class="button" id="download" hidden>Download video</a></div>
         <p class="hint">If Facebook asks whether this is made with AI, say yes.</p>
         <ol id="filmlog" class="log" hidden></ol>
+        <h2 class="musichead">Nhạc · Music</h2>
+        <div id="music"></div>
       </div>
     </div>
   </section>

@@ -7,10 +7,10 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import fakes
 tmp = Path(tempfile.mkdtemp())
 pics = ROOT / "reels" / "braver-in-diapers"
-srv = fakes.gemini(8799 - 90, pics)
+srv = fakes.gemini(18709, pics)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 shutil.copytree(ROOT / "reels" / "be-yourself", tmp / "reels" / "be-yourself")
-os.environ.update(REEL_GEMINI_URL="http://127.0.0.1:8709", REEL_FOLDER=str(tmp / "reels"), REEL_SETTINGS=str(tmp / "s.json"), REEL_STYLES=str(tmp / "styles"),
+os.environ.update(REEL_GEMINI_URL="http://127.0.0.1:18709", REEL_FOLDER=str(tmp / "reels"), REEL_SETTINGS=str(tmp / "s.json"), REEL_STYLES=str(tmp / "styles"),
                   CODEX_HOME=str(tmp / "cx"), REEL_CODEX=str(fakes.codex(tmp, pics / "3.png")), REEL_CLAUDE=str(fakes.claude(tmp)))
 os.environ.pop("GEMINI_API_KEY", None)
 import logging

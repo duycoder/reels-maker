@@ -403,7 +403,34 @@ function drawVideo() {
   if (reel.video && $('#video').getAttribute('src') !== src) $('#video').src = src
   $('#download').href = src + '&download'
   keep('#post', reel.post)
-  showLog()
+  showLog(); drawMusic()
+}
+// the music: written for the story, a file of your own, or the simple tune. Under a finished video it can change without drawing again
+function drawMusic() {
+  const m = reel.music, box = $('#music'), busy = !!waiting
+  if (box.contains(document.activeElement) && document.activeElement.matches('textarea')) return
+  const set = patch => safely(async () => { await flush(); reel = await api(R(), 'PUT', { music: patch }); drawMusic(); bar() })()
+  const how = el('select', { ariaLabel: 'Music', disabled: busy, onchange: () => set({ mode: how.value }) },
+    new Option('Theo câu chuyện, Claude soạn · Written for the story', 'story', false, m.mode === 'story'),
+    new Option('File nhạc của tôi · My own file', 'file', false, m.mode === 'file'),
+    new Option('Nhạc đơn giản · Simple tune', 'tune', false, m.mode === 'tune'))
+  const parts = [how]
+  if (m.mode === 'story') {
+    const wish = el('textarea', { rows: 2, value: m.wish, disabled: busy, ariaLabel: 'How it should sound', placeholder: 'Muốn nhạc thế nào? Ví dụ: buồn hơn, chỉ piano, im lặng ở chữ Sorry', onchange: () => { m.wish = wish.value; safely(() => api(R(), 'PUT', { music: { wish: wish.value } }))() } })
+    parts.push(wish)
+    if (reel.score?.about) parts.push(el('p', { className: 'hint about', lang: 'vi', textContent: reel.score.about }))
+  }
+  if (m.mode === 'file') {
+    const pick = el('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: safely(async () => { const f = new FormData(); f.append('file', pick.files[0]); reel = await api(R() + '/music/file', 'POST', f); drawMusic() }) })
+    const from = el('input', { type: 'number', min: 0, step: 1, value: m.start, ariaLabel: 'Start at second', style: 'width:90px', onchange: () => set({ start: +from.value }) })
+    parts.push(el('div', { className: 'row' }, pick, el('button', { textContent: m.file ? 'Đổi file · Change file' : 'Chọn file · Choose file', disabled: busy, onclick: () => pick.click() }), el('span', { className: 'soft', textContent: m.file || '' })),
+      el('div', { className: 'row' }, el('span', { textContent: 'Bắt đầu từ giây · Start at second' }), from), el('p', { className: 'hint', textContent: 'Chỉ dùng nhạc bạn có quyền đăng. Use only music you may post.' }))
+  }
+  const ready = reel.video && (m.mode !== 'file' || m.file)
+  parts.push(el('div', { className: 'row' },
+    el('button', { textContent: m.mode === 'story' ? 'Soạn nhạc mới · New music' : 'Dùng nhạc này · Use this music', disabled: busy || !ready, title: 'Only the music changes. The pictures are not drawn again.', onclick: safely(async () => { if (m.mode === 'story') await api(R(), 'PUT', { music: { wish: $('#music textarea').value } }); makeFilm(null, '/music') }) }),
+    ...reel.video_before ? [el('button', { className: 'quiet', textContent: '↶ Nhạc trước đó · Earlier music', disabled: busy, onclick: safely(async () => { reel = await api(R() + '/music/back', 'POST', {}); drawVideo() }) })] : []))
+  box.replaceChildren(...parts)
 }
 function showLog() {
   $('#filmlog').hidden = !filmlog.length
@@ -464,7 +491,8 @@ function bar() {
   if (errors.film) return say(errors.film.message, main('Try again', () => makeFilm()))
   const k = marked().length, warn = k ? ` ${plural(k, 'picture')} still ${k === 1 ? 'has' : 'have'} Gemini’s marker.` : ''
   if (!reel.video) return say('Claude plans how the characters and the words move, then the app renders the video. It usually takes 5 to 15 minutes.' + warn, main('Make the video with Claude', () => makeFilm()))
-  say('Your video is ready.' + warn, el('button', { textContent: 'Try another tune', onclick: safely(async () => { change({ seed: Math.floor(Math.random() * 9973) }); makeFilm() }) }), main('Make it again', () => makeFilm()))
+  const again = 'Runs everything again: Claude plans the movement and writes new music, then the video is drawn. Your story and pictures stay.'
+  say('Your video is ready.' + warn, ...reel.music.mode !== 'tune' ? [] : [el('button', { textContent: 'Try another tune', onclick: safely(async () => { change({ seed: Math.floor(Math.random() * 9973) }); makeFilm() }) })], Object.assign(main('Make it again', () => makeFilm()), { title: again }))
 }
 function progress(text, done, total) {
   $('#say').textContent = text; $('#acts').replaceChildren(); $('#progress').hidden = false
@@ -569,14 +597,14 @@ async function rewordLine(i) {
   if (step === 'images') $('#strip').children[i].replaceWith(card(i))
   if (!errors[i]) drawLine(i)
 }
-async function makeFilm(job) {
+async function makeFilm(job, path = '/film') {
   const id = reel.id
   if (waiting) return
   waiting = 'film'; delete errors.film; filmlog = []; let failed
-  if (step !== 'video') go('video'); else steps()
+  if (step !== 'video') go('video'); else { steps(); drawMusic() }
   try {
     progress('Starting')
-    if (!job) { await flush(); job = (await api(R() + '/film', 'POST', {})).job }
+    if (!job) { await flush(); job = (await api(R() + path, 'POST', {})).job }
     await follow(job, j => {
       const t = j.text || 'Starting'
       if (filmlog.at(-1) !== t) { filmlog.push(t); if (step === 'video' && reel.id === id) showLog() }

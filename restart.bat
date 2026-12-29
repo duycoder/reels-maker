@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 set PORT=%REEL_PORT%
-if "%PORT%"=="" set PORT=8917
+if "%PORT%"=="" set PORT=18917
 echo Stopping Reel desk...
 rem the window start.bat opened, with the app inside it
 taskkill /fi "WINDOWTITLE eq Reel desk*" /t /f >nul 2>nul

@@ -16,6 +16,7 @@ from pathlib import Path
 import desklog
 import film
 import puppet
+import score
 import tune
 
 GEMINI = os.environ.get("REEL_GEMINI_URL", "https://generativelanguage.googleapis.com").rstrip("/")
@@ -197,6 +198,19 @@ def no_caption(picture):
     return re.sub(r"\s{2,}", " ", CAPTION.sub("", picture)).strip()
 
 
+IDEA_RULES = """THE PAGE OWNER'S OWN IDEA
+%s
+(End of the idea.)
+This is what the page owner wants to see. Where a rule here says something else, the idea wins: the rules about surprise, a less obvious situation and throwing away the first idea are for when there is no story yet.
+- If the idea tells a story (someone, something that happens, an ending), that is the story. Keep its people, how they know each other, its key events in their order, and its ending, also when the ending is sad. Don't move it to another place, other people or another problem, and don't give it a happier ending. Your work is to tell it in pictures: choose the moments that matter, join or cut the rest, make every cause visible, shorten the words to fit the captions. Use its own best sentences where they fit.
+- If the idea is only a subject, a person or a wish ("make it about people who are always late"), find the story yourself, and every part of it must be about that."""
+
+
+def owners_idea(idea):
+    """What the page owner typed as their own idea, with how much it counts: a part for the question, or nothing."""
+    return [IDEA_RULES % idea.strip()] if (idea or "").strip() else []
+
+
 def style_words(style):
     return (style.get("name", "") + ": " + style.get("prompt", "").strip()[:1500] +
             ("\nWhen you describe the pictures:\n" + style["notes"].strip() if style.get("notes", "").strip() else ""))
@@ -207,16 +221,23 @@ def as_it_is(current):
     return json.dumps(dict({k: current.get(k) for k in ("title", "characters", "lines", "credit", "post", "checks")}, idea=current.get("summary", "")), ensure_ascii=False)
 
 
-ONE_LINE = "If the comment is about one line, keep the others as they are unless they no longer fit. If it is about the whole story, start again from a new idea."
+def one_line(idea):
+    return ("If the comment is about one line, keep the others as they are unless they no longer fit. If it is about the whole story, start again " +
+            ("from the page owner's own idea and tell it better." if (idea or "").strip() else "from a new idea."))
+
+
+def again(idea, other):
+    """What to do when the page owner only says that it isn't good: another idea, but never away from their own."""
+    return "Tell the page owner's own idea in a clearly different way." if (idea or "").strip() else other
 
 
 def go_on(quote, idea, current, note):
     """The next message in the chat that wrote the story: ChatGPT still has the rules, the art style, its reasons and every earlier comment."""
     return "\n\n".join([
         "Let's go on with this story. Everything above still counts: the rules, the art style, your reasons and my earlier comments.",
-        "THE QUOTE\n" + quote, *(["WHAT THE PAGE OWNER WANTS\n" + idea] if idea else []),
+        "THE QUOTE\n" + quote, *owners_idea(idea),
         "THE STORY AS IT IS NOW\nI may have edited it, or gone back to an earlier version, since your last answer. Work from exactly this version, also where it differs from what you wrote.\n" + as_it_is(current),
-        "MY COMMENT ON IT\n" + (note or "It isn't convincing. Try an idea you haven't used in this chat yet.") + "\n" + ONE_LINE,
+        "MY COMMENT ON IT\n" + (note or "It isn't convincing. " + again(idea, "Try an idea you haven't used in this chat yet.")) + "\n" + one_line(idea),
         "BEFORE YOU ANSWER\n- Look back at the earlier comments: don't bring back a problem that was already solved, or an idea that was already turned down.\n"
         "- Do your strict editor check again on the new version.\n- Keep the facts you already checked. Search the web only for new ones.\n- Answer with the whole story, not only the changed lines."])
 
@@ -238,12 +259,16 @@ DIRECTIONS = _obj(claim=TEXT, directions=dict(type="array", items=_obj(title=TEX
 DIRECTION_RULES = """DIRECTIONS FIRST
 Don't write the story yet. First propose 4 directions for it, so the page owner can pick one.
 - claim: the quote's claim in one sentence, as a mechanism.
-- Throw away the first idea that comes to mind: it is the quote's literal picture, and every viewer has seen it.
-- The 4 directions are 4 different everyday situations (different people, places and kinds of problem), not 4 versions of one idea.
+%s
 - Each must still work by THE STORY rules: a want, an attempt that causes its own complication, a turn with a visible cause, and an ending that proves this quote and no other.
 - title: a few words. premise: the whole story in two or three plain sentences, from the start to the ending. twist: in one sentence, what the viewer won't see coming, or why they will think "that's me".
 - vi_title, vi_premise, vi_twist: the same in natural, everyday Vietnamese, for a page owner who reads Vietnamese.
 - No captions, pictures or fact checks yet."""
+FREE = """- Throw away the first idea that comes to mind: it is the quote's literal picture, and every viewer has seen it.
+- The 4 directions are 4 different everyday situations (different people, places and kinds of problem), not 4 versions of one idea."""
+FROM_IDEA = """- The page owner has an idea of their own (above). All 4 directions come from it.
+- If it tells a story, all 4 directions are THAT story: the same people, the same key events, the same ending. Direction 1 tells it as the page owner wrote it, only shorter and clearer. Directions 2, 3 and 4 differ only in the telling: whose eyes we see it through, the moment it starts, the object or habit that returns in every picture, or how the viewer finds out the hurtful or funny part. Say in the twist what is different about the telling.
+- If it is only a subject or a wish, the 4 directions are 4 different situations, all about it."""
 
 
 def directions_question(quote, idea, style, avoid):
@@ -251,11 +276,11 @@ def directions_question(quote, idea, style, avoid):
     if style:
         p.append("THE ART STYLE\n" + style_words(style))
     p += ["", "THE QUOTE\n" + quote]
-    if idea:
-        p.append("WHAT THE PAGE OWNER WANTS\n" + idea)
+    p += owners_idea(idea)
     if avoid:
-        p.append("ALREADY TURNED DOWN\nThe page owner didn't want these. Every new direction must be clearly different from them:\n" + "\n".join("- " + a for a in avoid))
-    return "\n\n".join(p + [DIRECTION_RULES])
+        p.append("ALREADY TURNED DOWN\nThe page owner didn't want these. Every new direction must be clearly different from them" +
+                 (" in how it is told, but still the page owner's own idea" if owners_idea(idea) else "") + ":\n" + "\n".join("- " + a for a in avoid))
+    return "\n\n".join(p + [DIRECTION_RULES % (FROM_IDEA if owners_idea(idea) else FREE)])
 
 
 def propose_directions(quote, idea, style, avoid, ask):
@@ -278,13 +303,13 @@ def write_direction(quote, idea, d, note, style, ask, chat=None):
         try:
             return fit_story(ask("\n\n".join([
                 "Write the whole story now, from the direction below. Everything above still counts: the rules and the art style.",
-                "THE DIRECTION\n" + direction_text(d), *(["THE PAGE OWNER'S NOTE\n" + note] if note else []),
+                *owners_idea(idea), "THE DIRECTION\n" + direction_text(d), *(["THE PAGE OWNER'S NOTE\n" + note] if note else []),
                 "Keep what makes this direction surprising. Do the strict editor check from the rules, check the facts, then answer with the whole story."]), STORY, search=True))
         except ChatGone:
             desklog.say("The chat with the directions is gone, so ChatGPT starts a new one")
             chat["url"] = ""
-    want = "\n".join(x for x in (idea, "Write the story from this direction:\n" + direction_text(d), note) if x)
-    return fit_story(ask(whole_question(quote, want, None, "", style, None), STORY, search=True))
+    return fit_story(ask("\n\n".join([whole_question(quote, idea, None, "", style, None), "WRITE THE STORY FROM THIS DIRECTION\n" + direction_text(d),
+                                      *(["THE PAGE OWNER'S NOTE\n" + note] if note else [])]), STORY, search=True))
 
 
 def whole_question(quote, idea, current, note, style, comments):
@@ -292,14 +317,13 @@ def whole_question(quote, idea, current, note, style, comments):
     if style:
         p.append("THE ART STYLE\n" + style_words(style))
     p += ["", "THE QUOTE\n" + quote]
-    if idea:
-        p.append("WHAT THE PAGE OWNER WANTS\n" + idea)
+    p += owners_idea(idea)
     if current:
         if comments:
             p.append("EARLIER COMMENTS, OLDEST FIRST\nThese were about earlier versions. Don't bring back what they complained about.\n" + "\n\n".join(f"{n}. {c}" for n, c in enumerate(comments, 1)))
         p.append("THE CURRENT VERSION\n" + as_it_is(current))
-        p.append("THE PAGE OWNER'S COMMENT ON IT\n" + (note or "It isn't convincing. Try a different idea.") +
-                 "\n" + ONE_LINE)
+        p.append("THE PAGE OWNER'S COMMENT ON IT\n" + (note or "It isn't convincing. " + again(idea, "Try a different idea.")) +
+                 "\n" + one_line(idea))
     return "\n\n".join(p)
 
 
@@ -366,6 +390,9 @@ def review_story(reel, ask, earlier=None):
     old = [x for x in (earlier or {}).get("problems") or [] if x.get("problem")] if earlier and not earlier.get("error") else []
     rules = REVIEW_RULES + (EARLIER_RULES.format(score=earlier.get("score", "?"), problems="\n".join(
         f"- {'line ' + str(x['line']) if x.get('line') else 'whole story'}: {x['problem']}" for x in old)) if old else "")
+    if (reel.get("idea") or "").strip():
+        rules += ("\n\nTHE PAGE OWNER'S OWN IDEA\n" + reel["idea"].strip() + "\n(End of the idea.)\nThe page owner chose this. If it tells a story, its people, key events and ending are given, also a sad or known ending: "
+                  "judge how well the reel tells it, and don't mark it down or propose a fix for those choices. If the reel leaves the idea, that is the worst problem: name it first.")
     r = ask(rules + "\n\nTHE QUOTE\n" + reel["quote"] + "\n\nCHARACTERS\n" + reel.get("characters", "") + "\n\nTHE STORY\n" + story, REVIEW_AGAIN if old else REVIEW, timeout=600)
     seen = {}
     for c in r.get("criteria") or []:
@@ -611,6 +638,68 @@ def draw_codex(prompt, refs):
 
 
 # ---------- what happens in a clip ----------
+# ---------- the music, by Claude ----------
+SCORE = _obj(about=TEXT, ticks=dict(type="number"), cartoon=dict(type="boolean"), scenes=dict(type="array", items=_obj(
+    scene=dict(type="integer"), why=TEXT, level=dict(type="number"),
+    chords=dict(type="array", items=_obj(name=TEXT, beats=dict(type="number"))),
+    piano=dict(type="string", enum=score.PIANO), strings=dict(type="string", enum=score.STRINGS), lead=dict(type="string", enum=score.LEADS),
+    tune=dict(type="array", items=_obj(at=dict(type="number"), note=TEXT, beats=dict(type="number"))), stop=dict(type="number"))))
+SCORE_RULES = """You are a film composer. Write the music for a short vertical cartoon reel without a voice: the viewer reads one caption per scene, and the music carries the feeling. It is played on recordings of an upright piano, a cello section, a violin section and a solo violin, in a warm hall.
+
+COMPOSE FOR THE STORY
+- First find the emotional line of the whole story: where it is innocent, where hope rises, the moment that hurts most, what is left afterwards. The music is one piece that goes there and comes back, not a new loop for each scene. The word in "mood" is only a hint; the captions and pictures decide.
+- One theme: a short tune of 3 to 6 notes that a person could hum. Let it appear early and simply, come back changed (lower, slower, broken off, with other chords under it), and return at the end with a new meaning.
+- Grow and hold back. Start small (a piano alone). Add one thing at a time. Only one scene is the peak. Just after the peak, or on the hardest word, take nearly everything away: one held note, or silence. Two scenes in a row must never sound the same.
+- The end fits the story. After a sad ending the quote gets a quiet, honest close with a little warmth, never a cheerful "ta-da". A funny story may end brightly.
+- Funny stories: keep it light ("bouncy", short tune notes, few strings).
+
+HARMONY AND TUNE
+- One key for the whole piece (change it only for a reason). Chords every 2 to 4 beats, usually 4. Use rich, soft chords (Dm9, Bbmaj7, Fadd9, Gm7, Csus4 to C, A7sus4 to A7), slash chords for a bass line that walks down (Dm, Dm/C, Bbmaj7, F/A). Avoid four plain chords going round.
+- The chords of a scene add up to exactly its number of beats.
+- Tune notes on strong beats belong to the chord, or lean on it and resolve by step. Mostly steps and small leaps, one larger leap at the peak. Leave rests: 2 to 6 notes per scene, long ones (1 to 4 beats) in sad music. A note may ring over into the next scene. The tune sits in A4 to A5 for piano, D4 to E5 for violin, D3 to D4 for cello.
+- Tempo is fixed. At this tempo a sad piece needs long notes and slow chords; "flowing" plays two notes per beat and gives movement.
+
+WHAT YOU WRITE, FOR EVERY SCENE
+- level: 0.1 nearly nothing, 0.3 soft, 0.5 normal, 0.75 strong, 1 the one peak. It glides from scene to scene.
+- chords: name and beats. Names: C, Dm, G7, Am7, Fmaj7, Dm9, Bbmaj9, Cadd9, Dmadd9, Gsus4, A7sus4, C6, Bdim, F/A.
+- piano: what the hands do under the tune. none, single (one low note per chord), held (a soft chord), flowing (broken chords), pulse (the chord on every beat, like a heartbeat), bouncy (bass and short chords, comic).
+- strings: none, soft, full (only near the peak).
+- lead: who plays the tune: none, piano, violin (tender, longing), cello (dark, warm).
+- tune: at (beat within the scene, 0 is its start), note (like A4 or Bb4), beats (how long). Empty if lead is none.
+- stop: the beat in this scene where everything stops and only the echo remains, 0 for none. At most twice in the piece, where silence hurts or is funny.
+- why: a few words.
+
+FOR THE WHOLE PIECE
+- ticks: how loud the small tick is that sounds as each word of a caption appears. 0 none, 1 full. In a sad or tender story 0; in a funny one 0.6 to 1.
+- cartoon: true if comic sounds (boing, plink) may be heard. false in a sad story.
+- about: two or three plain sentences in Vietnamese for the page owner, who isn't a musician: how the music moves through the story, naming the scenes where something changes. No note or chord names.
+
+Before you answer, sing the tune through in your head from the first scene to the last. Fix any scene whose chords don't add up, any two scenes that sound alike, and any note that clashes."""
+
+
+def write_score(reel, beats, b, ask, wish="", now=None):
+    """Claude's music for the whole reel, checked against the scenes; one more try if it can't be played. now: the score there is, for a change."""
+    scenes = "\n".join(f"Scene {i}: {n} beats ({n * b:.1f} s). mood: {l.get('mood', '')}. Caption: {l['text']}\n   Picture: {l.get('picture', '')}" for i, (l, n) in enumerate(zip(reel["lines"], beats), 1))
+    p = [SCORE_RULES, f"THE REEL\nTitle: {reel.get('title', '')}\nOne beat is {b:.2f} s ({60 / b:.0f} beats a minute).\n{scenes}"]
+    if (reel.get("idea") or "").strip():
+        p.append("THE STORY BEHIND IT, BY THE PAGE OWNER\n" + reel["idea"].strip()[:3000])
+    if now and now.get("scenes"):
+        p.append("THE MUSIC THERE IS NOW\n" + json.dumps({k: now.get(k) for k in ("ticks", "cartoon", "scenes")}, ensure_ascii=False))
+        p.append("WHAT TO DO WITH IT\n" + ("Change it to what the page owner wants (below). Keep what the wish doesn't touch." if wish else "The page owner wants something else. Write a clearly different piece: another theme, other chords, another way through the story."))
+    if wish:
+        p.append("WHAT THE PAGE OWNER WANTS TO HEAR\nThis comes before the rules above.\n" + wish)
+    for again in (False, True):
+        plan = ask("\n\n".join(p), SCORE)
+        try:
+            score.read(plan, beats)
+            return dict(plan, beats=beats)
+        except score.ScoreError as e:
+            if again:
+                raise Problem(f"Claude's music can't be played: {e}. Try again.")
+            desklog.say(f"The music has a mistake, asking again: {e}")
+            p.append(f"YOUR LAST ANSWER COULDN'T BE PLAYED: {e}. Write the whole piece again without that mistake.")
+
+
 def action(reel, i, seconds, ask):
     """Two or three sentences for the video model: what moves in picture i."""
     lines = "\n".join(f"{k}. \"{l['text']}\" Picture: {l['picture']}" for k, l in enumerate(reel["lines"], 1))

@@ -2,7 +2,7 @@
 
 Run directly to render:  python film.py reels/<id> [--acting]     (--acting: move the parts as claude-video/acting/ says)
 """
-import functools, json, math, os, re, shutil, subprocess, sys
+import functools, json, math, os, re, shutil, subprocess, sys, tempfile
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-import puppet, tune
+import puppet, score, tune
 
 HERE = Path(__file__).resolve().parent
 W, H, FPS = 1080, 1920, 30
@@ -544,6 +544,42 @@ def hits(acting, seconds, last):
     return [(max(0.0, t), k) for t, k in out]
 
 
+def music(folder, reel, acting, pops, out):
+    """Write the sound of the whole reel: Claude's score, a file of the page owner, or the simple tune. -> how ffmpeg should set the level."""
+    b, beats = timing(reel)
+    n, want = len(beats), reel.get("music") or {}
+    lines = [dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pops=p, hits=hits(a, k * b, i == n - 1))
+             for i, (k, l, p, a) in enumerate(zip(beats, reel["lines"], pops, acting))]
+    track = music_file(folder) if want.get("mode") == "file" else None
+    if track or want.get("mode") == "story" and (reel.get("score") or {}).get("beats") == beats:
+        score.compose(lines, b, reel.get("seed", 1), out, plan=reel.get("score"), track=track, start=float(want.get("start") or 0))
+        return "alimiter=limit=0.89:level=false"                       # quiet moments stay quiet
+    tune.compose(lines, reel.get("seed", 1), str(out))
+    return "loudnorm=I=-14:TP=-1.5:LRA=11"
+
+
+def music_file(folder):
+    return next(iter(sorted(Path(folder).glob("music.*"))), None)
+
+
+def new_sound(folder, acting=None):
+    """The finished video with other music: the pictures stay as they are. The version before is kept as reel-before.mp4."""
+    folder = Path(folder).resolve()
+    reel, film = load(folder), folder / "reel.mp4"
+    b, beats = timing(reel)
+    acting = acting or [None] * len(beats)
+    if abs(clip_seconds(str(film), film.stat().st_mtime) - sum(beats) * b) > .2:
+        raise ValueError("The scenes changed since this video was made. Press Make it again.")
+    pops = [Scene(folder, reel, i, acting[i]).words(beats[i] * b).times() for i in range(len(beats))]
+    with tempfile.TemporaryDirectory(prefix="reel-") as d:
+        level, tmp = music(folder, reel, acting, pops, Path(d) / "music.wav"), folder / "reel.part.mp4"
+        subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-i", str(film), "-i", str(Path(d) / "music.wav"), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", level,
+                        "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", str(tmp)], check=True)
+    os.replace(film, folder / "reel-before.mp4")
+    os.replace(tmp, film)
+    return film
+
+
 def render(folder, report=lambda done, total, what: None, acting=None):
     """`acting`: one entry per line from puppet.read, or None where the picture moves as a whole."""
     folder = Path(folder).resolve()
@@ -560,8 +596,7 @@ def render(folder, report=lambda done, total, what: None, acting=None):
     report(0, total, "Composing the music")
     acting = acting or [None] * n
     pops = [Scene(folder, reel, i, acting[i]).words(beats[i] * b).times() for i in range(n)]     # also checks every picture first
-    tune.compose([dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pops=p, hits=hits(a, k * b, i == n - 1))
-                  for i, (k, l, p, a) in enumerate(zip(beats, reel["lines"], pops, acting))], reel.get("seed", 1), str(work / "music.wav"))
+    level = music(folder, reel, acting, pops, work / "music.wav")
     report(1, total, "Drawing the scenes")
     jobs = [(str(folder), i, cuts[i + 1] - cuts[i], acting[i], (acting[i - 1] or {}).get("leave") if i else None) for i in range(n)]
     # fresh workers, not copies of this process: a copy made after reading a clip can freeze
@@ -572,7 +607,7 @@ def render(folder, report=lambda done, total, what: None, acting=None):
     report(total - 1, total, "Putting it together")
     tmp = work / "film.mp4"
     subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(work / "list.txt"), "-i", str(work / "music.wav"),
-                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", level, "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart", "-shortest", str(tmp)], check=True, cwd=work)
     os.replace(tmp, folder / "reel.mp4")
     shutil.rmtree(work, ignore_errors=True)

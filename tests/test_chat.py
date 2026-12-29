@@ -84,6 +84,26 @@ assert r["lines"] and not r["directions"]["open"] and r["directions"]["picked"] 
 r = job("/directions", {})
 assert r["title"] + ": " in sent[-1][1] and r["lines"], "the current story counts as turned down too, and stays until a direction is picked"
 assert c.post(u + "/directions/close", json={}, headers=H).get_json()["directions"]["open"] is False
+# your own idea comes first in every step
+assert "OWN IDEA" not in sent[-1][1] and "4 different everyday situations" in sent[-1][1], "without an idea: four different situations"
+mine = "He loved the woman next door for years. At her wedding she says: I loved you too."
+c.put(u, json={"idea": mine}, headers=H)
+r = job("/directions", {})
+p = sent[-1][1]
+assert mine in p and "THAT story" in p and "4 different everyday situations" not in p and "%s" not in p, p[-1500:]
+assert "TURNED DOWN" not in p and r["directions"]["idea"] == mine, "a new idea: what was turned down before no longer counts"
+job("/directions", {})
+assert "still the page owner's own idea" in sent[-1][1], "other directions stay with it"
+job("/story", {"direction": 0})
+assert mine in sent[-1][1] and "THE DIRECTION" in sent[-1][1], "the whole story too"
+job("/story", {"note": ""})
+assert mine in sent[-1][1] and "from a new idea" not in sent[-1][1] and "haven't used" not in sent[-1][1], "and a rewrite"
+gone.add(c.get(u).get_json()["chat"]["url"])
+job("/story", {"note": "Shorter"})
+assert mine in sent[-1][1] and makers.RULES in sent[-1][1], "and a new chat"
+seen = []
+makers.review_story(dict(app.film.load(app.folder(u.split("/")[-1]))), lambda p, *a, **k: seen.append(p) or dict(score=7, summary="", criteria=[], problems=[]))
+assert mine in seen[0], "the editor knows it is yours"
 k = c.post(u + "/story", json={"direction": 9}, headers=H).get_json()["job"]
 while (j := c.get("/api/jobs/" + k).get_json())["state"] == "running":
     time.sleep(.05)

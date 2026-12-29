@@ -172,6 +172,22 @@ class Band:
             s.put(s.brush(.07, 40), b + 1.67, .055 * g, .3, .1)
 
 
+def small_sounds(lines, seed, b, pops=1.0):
+    """Only the small sounds of the scenes, for music that comes from somewhere else (score.py). b: seconds per beat. -> stereo."""
+    s = Band(sum(l["beats"] for l in lines), seed)
+    at = 0
+    for l in lines:
+        s.effect(l.get("sound", "none"), at)
+        for p in l.get("pen", []):
+            s.put(s.pen(.33), at, .10, -.05, .12, late=p)
+        for k, p in enumerate(l.get("pops", [])):
+            s.put(s.pop(k), at, .085 * pops, -.15 + .3 * (k % 2), .12, late=p)
+        for t, kind in l.get("hits", []):
+            s.hit(kind, at, t)
+        at += l["beats"]
+    return (s.dry + .5 * s.wet).T[: s.len]
+
+
 def compose(lines, seed, out):
     total = sum(l["beats"] for l in lines)
     s = Band(total, seed)

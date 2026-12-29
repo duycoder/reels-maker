@@ -6,7 +6,7 @@ Pick an art style, type a quote. ChatGPT writes the story, Gemini draws it, Chat
 
 1. Install Python 3.10 or newer (python.org, tick "Add to PATH").
 2. Double-click `start.bat` (Windows) or run `./start.sh` (Mac, Linux). The first start takes a few minutes.
-3. Your browser opens http://localhost:8917. Keep the black window open while you work.
+3. Your browser opens http://localhost:18917. Keep the black window open while you work.
 4. To restart (after an update, or if it gets stuck), double-click `restart.bat`. It closes the old window and opens a new one.
 
 ## Connect once
@@ -29,6 +29,8 @@ The five big steps at the top go in order. Click any of them to go back.
 5. **Video.** Every scene lasts 4, 6 or 8 seconds: time to read the caption and then to look at the picture, and 8 for the ending. Choose another length per line under "Scene, movement and sound" (or next to the line on the Story step). Press "Make the video with Claude". Claude looks at each picture, marks the parts that can move (heads, arms, tails, eyes) and writes how they act out the line. Three Claudes work side by side, each on a few scenes. The app then moves those parts, like a paper puppet, brings the caption in word by word, writes the music and renders the video. Download it and copy the post text. A line with a clip keeps the clip; around it Claude adds camera moves, small ink effects (!, ?, an angry scribble, sweat, dirt), a few scene changes (a whip or the old cartoon circle) and the sounds that go with them.
 
    **Real animation with Google Flow (optional).** On the Images step, press "Animate with Flow" on a picture, or animate all of them. Claude writes what happens (you can edit it under "Scene, movement and sound" and animate again), and Flow (Veo 3.1 Lite) makes a clip that starts on your picture: 5 Flow credits and about 2 minutes each. Claude then looks at the finished clip: if somebody slides out of the picture near the end, the clip is cut before that, and if it breaks too early the card says so, so that you can animate it again. "Use the picture" goes back. It uses the same Flow tool, `google-flow-browser-mcp`, as vidgen; clips are made one at a time with short pauses, because Flow blocks accounts that hurry.
+
+   **Music.** Under the post text on the Video step, choose where the music comes from. "Written for the story": Claude reads the whole story and writes one piece for it (chords, a tune that returns, where it grows, where it goes silent), played on recordings of a piano, cellos and violins from `sounds/` (CC0, no credit needed). Say in your own words how it should sound and press "New music": it takes about a minute and only changes the sound, not the pictures. "Earlier music" goes back. "My own file" uses a song of yours; only use music you may post. "Simple tune" is the old music that follows each line's mood, and what a reel has until you choose something else. "Make it again" runs everything again: new music, new acting, new drawing; your story and pictures stay.
 
 ## Good to know
 
