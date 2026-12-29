@@ -1,8 +1,9 @@
 const $ = s => document.querySelector(s)
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(k => k != null)); return n }
-const STEPS = ['style', 'story', 'images', 'video'], SITES = ['gemini', 'chatgpt']
+const STEPS = ['style', 'direction', 'story', 'images', 'video'], SITES = ['gemini', 'chatgpt']
 const SITE_FIELDS = { path: 'browser_path', port: 'cdp_port', data: 'user_data_dir', profile: 'profile' }
 let rvNews = null   // what the last fix or review changed: {id, from, to, changed, fix}
+let drafting = false   // ChatGPT is drafting directions (a story job too)
 let reel, set, styles = [], step = 'style', editing = null, errors = {}, working = {}, batch = null, target = null, waiting = null, filmlog = []
 
 async function api(path, method = 'GET', body) {
@@ -38,6 +39,7 @@ const began = t => { const s = Math.round(Date.now() / 1000 - t); return s < 60 
 // ---------- steps ----------
 function done(s) {
   if (s === 'style') return !!reel.style
+  if (s === 'direction') return reel.lines.length > 0 && !dirsOpen()
   if (s === 'story') return reel.approved && reel.lines.length > 0
   if (s === 'images') return done('story') && !missing().length && !marked().length
   return !!reel.video
@@ -46,7 +48,13 @@ const firstOpen = () => STEPS.find(s => !done(s)) || 'video'
 const styleOf = () => styles.find(s => s.id === reel.style)
 function sub(s) {
   if (s === 'style') return styleOf()?.name || 'Not chosen'
-  if (s === 'story') return !reel.lines.length ? (reel.quote ? 'Not written yet' : 'No quote yet') : reel.approved ? plural(reel.lines.length, 'line') : 'Needs your OK'
+  if (s === 'direction') {
+    if (!reel.quote.trim()) return 'No quote yet'
+    if (drafting) return 'ChatGPT is drafting'
+    if (dirsOpen()) return `Pick 1 of ${reel.directions.items.length}`
+    const d = picked(); return d ? d.vi_title || d.title : reel.lines.length ? 'Written' : 'Not drafted yet'
+  }
+  if (s === 'story') return !reel.lines.length ? 'Pick a direction first' : reel.approved ? plural(reel.lines.length, 'line') : 'Needs your OK'
   if (s === 'images') {
     if (!reel.lines.length) return 'Waiting for the story'
     const m = missing().length, k = marked().length
@@ -80,6 +88,7 @@ async function open(id, s) {
   for (const [what, job] of Object.entries(reel.busy)) {           // pick up work that was running before a reload
     if (what === 'story') writeStory(null, job)
     else if (what === 'film') makeFilm(job)
+    else if (what === 'translate') translate(job)
     else lineJob(+what.slice(4), null, 'Working', job)
   }
 }
@@ -100,6 +109,7 @@ async function flush() {
   const p = pending; pending = {}
   const r = await api(R(), 'PUT', p)
   reel.seconds = r.seconds; facts(); steps()
+  if (r.vi?.stale && reel.vi && !reel.vi.stale) { reel.vi = r.vi; drawVi(false) }   // you changed the text: the translation no longer matches
   if (r.review?.stale && reel.review && !reel.review.stale) {       // the edit made the review out of date: say so now, without touching the text boxes
     reel.review = r.review; rvNews = null
     if (step === 'story') { drawReview(); document.querySelectorAll('.storyline.flagged').forEach(e => e.classList.remove('flagged')) }
@@ -112,7 +122,7 @@ function steps() {
   document.querySelectorAll('#steps button').forEach(b => {
     const s = b.dataset.step
     b.classList.toggle('on', s === step); b.classList.toggle('done', done(s))
-    b.classList.toggle('busy', (s === 'story' && waiting === 'story') || (s === 'images' && !!batch) || (s === 'video' && waiting === 'film'))
+    b.classList.toggle('busy', (s === 'direction' && drafting) || (s === 'story' && waiting === 'story' && !drafting) || (s === 'images' && !!batch) || (s === 'video' && waiting === 'film'))
     if (s === step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current')
     b.querySelector('.s').textContent = sub(s)
   })
@@ -121,7 +131,7 @@ function draw() {
   $('#main').hidden = $('#bar').hidden = $('#steps').hidden = $('#remove').hidden = false
   steps()
   for (const s of STEPS) $('#p-' + s).hidden = s !== step
-  ;({ style: drawStyles, story: drawStory, images: drawImages, video: drawVideo })[step]()
+  ;({ style: drawStyles, direction: drawDirection, story: drawStory, images: drawImages, video: drawVideo })[step]()
   bar()
 }
 function facts() {
@@ -205,11 +215,20 @@ async function analyze() {
   if (step === 'style') drawStyles(); bar()
 }
 
-// 2. story
-function drawStory() {
+// 2. direction
+const dirsOpen = () => !!reel.directions?.open && reel.directions.quote === reel.quote
+const picked = () => reel.directions?.picked != null && reel.directions.quote === reel.quote ? reel.directions.items[reel.directions.picked] : null
+function drawDirection() {
   keep('#quote', reel.quote); keep('#idea', reel.idea)
+  drawDirections()
+}
+
+// 3. story
+function drawStory() {
+  $('#storyquote').textContent = reel.quote || '—'
+  const d = picked(); $('#storydir').textContent = d ? 'Hướng: ' + (d.vi_title || d.title) : ''
   $('#title').textContent = reel.title || (reel.lines.length ? '' : 'No story yet')
-  $('#storyidea').textContent = reel.lines.length ? reel.summary ?? reel.idea : 'Type the quote, then ChatGPT writes short lines that lead up to it and checks the facts.'
+  $('#storyidea').textContent = reel.lines.length ? reel.summary ?? reel.idea : waiting === 'story' ? 'ChatGPT is writing the story from the direction you picked.' : 'Pick a direction first. ChatGPT then writes short lines that lead up to the quote and checks the facts.'
   facts()
   keep('#characters', reel.characters)
   $('#storyunder').hidden = !reel.lines.length
@@ -220,8 +239,28 @@ function drawStory() {
     const link = /^https?:\/\//.test(c.url) ? el('a', { href: c.url, target: '_blank', rel: 'noopener', textContent: 'Source' }) : null
     return el('li', {}, el('b', { className: c.verdict === 'true' ? '' : 'no', textContent: word[c.verdict] + ' ' }), c.claim + (/[.!?”"]$/.test(c.claim) ? ' ' : '. ') + c.note + ' ', link)
   }))] : [])
+  drawVi()
 }
-const CRITERIA = { causality: 'Cause and effect', turn: 'Turning point', proof: 'Proves the quote', escalation: 'Every picture new', quote: 'Earns the quote', natural: 'Natural', hook: 'Hook' }
+// the directions: short ideas to pick from before the whole story is written
+const draftDirections = () => writeStory('', null, false, { path: '/directions', label: 'ChatGPT is drafting four directions for the story' })
+function drawDirections() {
+  const ds = reel.directions, box = $('#directions'), on = dirsOpen()
+  box.hidden = !on
+  if (!on) return
+  const busy = waiting === 'story'
+  box.classList.toggle('dim', busy)
+  box.replaceChildren(
+    el('div', { className: 'row' }, el('div', {}, el('h2', { textContent: 'Chọn một hướng · Pick a direction' }), ds.claim ? el('p', { className: 'hint', textContent: ds.claim }) : null), el('span', { className: 'grow' }),
+      el('button', { textContent: 'Hướng khác · Other directions', disabled: busy, onclick: draftDirections }),
+      ...reel.lines.length ? [el('button', { className: 'quiet', textContent: 'Keep the current story', disabled: busy, onclick: safely(async () => { reel = await api(R() + '/directions/close', 'POST', {}); draw() }) })] : []),
+    el('ol', { className: 'dirs' }, ...ds.items.map((d, i) => el('li', {},
+      el('h3', { lang: 'vi', textContent: d.vi_title || d.title }),
+      el('p', { lang: 'vi', textContent: d.vi_premise }),
+      d.vi_twist ? el('p', { lang: 'vi', className: 'twist' }, el('b', { textContent: 'Điểm bất ngờ: ' }), d.vi_twist) : null,
+      el('details', {}, el('summary', { textContent: 'English' }), el('p', {}, el('b', { textContent: d.title + '. ' }), d.premise), el('p', { className: 'twist' }, d.twist)),
+      el('button', { className: 'main', textContent: 'Viết hướng này · Write this one', disabled: busy, onclick: () => { writeStory('', null, false, { body: { direction: i }, label: `ChatGPT is writing “${d.title}”` }); go('story') } })))))
+}
+const CRITERIA = { causality: 'Cause and effect', turn: 'Turning point', proof: 'Proves the quote', escalation: 'Every picture new', quote: 'Earns the quote', natural: 'Natural', hook: 'Hook', surprise: 'Surprise' }
 const ready = rv => rv && !rv.error && rv.score >= 8
 function drawReview() {
   const rv = reel.review, box = $('#review')
@@ -266,20 +305,60 @@ function row(i) {
   return el('li', { className: 'storyline' + (flags.length && !reel.review.stale ? ' flagged' : '') + (fresh ? ' fresh' : ''), title: flags.map(x => x.problem).join('\n') },
     el('span', { className: 'num', textContent: i + 1 }),
     el('textarea', { className: 'cap', value: l.text, rows: 2, ariaLabel: `Line ${i + 1}`, oninput: e => change({ lines: { [i]: { text: e.target.value } } }) }),
-    el('div', {}, el('textarea', { className: 'scene', value: l.picture, rows: 3, ariaLabel: `What to draw for line ${i + 1}`, oninput: e => change({ lines: { [i]: { picture: e.target.value } } }) }), selects(i, l)))
+    el('div', {}, el('textarea', { className: 'scene', value: l.picture, rows: 3, ariaLabel: `What to draw for line ${i + 1}`, oninput: e => change({ lines: { [i]: { picture: e.target.value } } }) }), selects(i, l)),
+    el('div', { className: 'vi viline', lang: 'vi', hidden: true }))
 }
+
+// the story in Vietnamese, under each line (Claude translates it; it's kept with the reel until the story changes)
+let viOn = localStorage.getItem('vi') === '1'
+const viJob = {}, viError = {}                                     // by reel id
+// A translation of another version of the story is never shown: it would not match the pictures.
+// auto: translate a new or rewritten story by itself (not while you type: then it waits for "Dịch lại")
+function drawVi(auto = true) {
+  const has = reel.lines.length > 0, vi = reel.vi, busy = !!viJob[reel.id], err = viError[reel.id], on = viOn && has
+  const fresh = !!vi && !vi.stale && vi.lines?.length === reel.lines.length
+  if (on && auto && !fresh && !busy && !err && waiting !== 'story' && (step === 'story' || step === 'images')) return translate()
+  const again = (main = true) => el('button', { className: main ? 'main' : 'quiet', textContent: busy ? 'Đang dịch…' : 'Dịch lại', disabled: busy || waiting === 'story', onclick: () => translate() })
+  const note = () => busy ? [el('span', { className: 'hint', textContent: '● Claude đang dịch câu chuyện mới, khoảng 30 giây…' })]
+    : err ? [el('span', { className: 'bad', textContent: err.message + ' ' }), again()]
+    : [el('span', { className: 'hint', textContent: (vi ? 'Câu chuyện đã thay đổi. ' : 'Chưa có bản dịch. ') }), again()]
+  const fill = (box, kids) => { if (!box) return; box.hidden = !on; box.classList.toggle('wait', !fresh); if (on) box.replaceChildren(...fresh ? kids() : note()) }
+  if (step === 'images') return [...$('#strip').children].forEach((li, i) => fill(li.querySelector('.viline'), () => [vi.lines[i].text]))
+  if (step !== 'story') return
+  const btn = $('#vitoggle')
+  btn.hidden = !has; btn.classList.toggle('on', viOn); btn.setAttribute('aria-pressed', String(viOn))
+  $('#vititle').hidden = $('#vicast').hidden = !on || !fresh
+  if (on && fresh) { $('#vititle').textContent = vi.title; $('#vicast').textContent = vi.characters }
+  ;[...$('#lines').children].forEach((li, i) => fill(li.querySelector('.viline'), () => [el('b', { textContent: vi.lines[i].text }), el('span', { textContent: vi.lines[i].picture })]))
+  const box = $('#vibox'); box.hidden = !on
+  if (!on) return
+  box.replaceChildren(el('div', { className: 'row' }, el('h2', { textContent: 'Câu chuyện bằng tiếng Việt' }), el('span', { className: 'grow' }), ...fresh ? [again(false)] : []),
+    ...fresh ? [el('p', { className: 'viquote' }, el('b', { textContent: 'Câu trích dẫn: ' }), vi.quote), el('p', {}, el('b', { textContent: 'Ý câu chuyện: ' }), vi.meaning)] : [el('p', {}, ...note())])
+}
+async function translate(job) {
+  const id = reel.id
+  if (viJob[id]) return
+  delete viError[id]; viJob[id] = job || 'starting'; drawVi()
+  try {
+    if (!job) { await flush(); job = viJob[id] = (await api(R() + '/translate', 'POST', {})).job }
+    await follow(job)
+  } catch (e) { viError[id] = e } finally { delete viJob[id] }
+  if (reel.id === id) { reel.vi = (await api('reels/' + id)).vi; drawVi() }
+}
+$('#vitoggle').onclick = () => { viOn = !viOn; localStorage.setItem('vi', viOn ? '1' : '0'); drawVi() }
 
 // 3. images
 function drawImages() {
   const note = !reel.lines.length ? 'Write the story first.' : !reel.approved ? 'Read the story and press “The text is good” before drawing.' : ''
   $('#imgnote').hidden = !note; $('#imgnote').textContent = note
   $('#strip').replaceChildren(...reel.lines.map((_, i) => card(i)))
+  drawVi()
 }
 function card(i) {
   const l = reel.lines[i], li = el('li', { className: 'line' })
   const text = el('textarea', { className: 'text', value: l.text, rows: 2, ariaLabel: `Text for picture ${i + 1}`, oninput: () => { change({ lines: { [i]: { text: text.value } } }); const c = li.querySelector('.cap'); if (c) c.textContent = text.value } })
   const scene = el('textarea', { id: 'p' + i, value: l.picture, rows: 6, oninput: () => change({ lines: { [i]: { picture: scene.value } } }) })
-  li.append(el('div', { className: 'sheet', tabIndex: 0, ariaLabel: `Picture ${i + 1}` }), text, el('div', { className: 'row tools' }), el('p', { className: 'bad', hidden: true }),
+  li.append(el('div', { className: 'sheet', tabIndex: 0, ariaLabel: `Picture ${i + 1}` }), text, el('p', { className: 'vi viline', lang: 'vi', hidden: true }), el('div', { className: 'row tools' }), el('p', { className: 'bad', hidden: true }),
     el('details', {}, el('summary', { textContent: 'Scene, movement and sound' }), el('label', { htmlFor: 'p' + i, textContent: 'What to draw' }), scene,
       el('label', { htmlFor: 'a' + i, textContent: 'What happens in the clip (for Flow)' }), el('textarea', { id: 'a' + i, value: l.action || '', rows: 4, placeholder: 'Empty: Claude decides', oninput: e => change({ lines: { [i]: { action: e.target.value } } }) }), selects(i, l)))
   const s = li.firstChild
@@ -335,20 +414,28 @@ function showLog() {
 function bar() {
   const say = (t, ...acts) => { $('#say').textContent = t; $('#acts').replaceChildren(...acts) }
   const main = (textContent, onclick) => el('button', { className: 'main', textContent, onclick })
-  const next = s => main('Next: ' + { story: 'Story', images: 'Images', video: 'Video' }[s] + ' →', () => go(s))
+  const next = s => main('Next: ' + { direction: 'Direction', story: 'Story', images: 'Images', video: 'Video' }[s] + ' →', () => go(s))
   $('#progress').hidden = true
   if (waiting === 'story' || waiting === 'film') return
   if (step === 'style') {
     if (!reel.style) return say('Pick the art style for this reel, or make a new one.')
-    return say(`This reel is drawn in “${styleOf()?.name || reel.style}”.`, next('story'))
+    return say(`This reel is drawn in “${styleOf()?.name || reel.style}”.`, next('direction'))
+  }
+  if (step === 'direction') {
+    const err = errors.story?.message, others = el('button', { textContent: 'Other directions', title: 'ChatGPT proposes four new directions, unlike the ones turned down', onclick: draftDirections })
+    if (!reel.quote.trim()) return say('Type the quote first.')
+    if (dirsOpen()) return say(err || (reel.lines.length ? 'Pick a direction to replace the current story, or keep it.' : 'Pick a direction. ChatGPT then writes the whole story.'), others)
+    if (!reel.lines.length) return say(err || 'Next: ChatGPT proposes four directions for the story. You pick one, then it writes it in full.', main('Draft 4 directions', draftDirections))
+    return say(err || `The story is written${picked() ? ' from “' + (picked().vi_title || picked().title) + '”' : ''}.`, el('button', { textContent: 'New directions', title: 'Four new directions, unlike the ones turned down. The current story stays until you pick one.', onclick: draftDirections }), next('story'))
   }
   if (step === 'story') {
-    if (!reel.lines.length) return say(errors.story?.message || (reel.quote.trim() ? 'Next: ChatGPT writes the lines.' : 'Type the quote first.'), main('Write the story', () => writeStory()))
+    if (!reel.lines.length) return say(errors.story?.message || 'Pick a direction first.', main('Go to Direction', () => go('direction')))
+    const others = el('button', { className: 'quiet', textContent: 'Other directions', title: 'Go back to the Direction step for four new directions', onclick: () => { go('direction'); if (!dirsOpen()) draftDirections() } })
     if (!reel.approved) {
       const note = el('input', { placeholder: 'What feels off? For example: line 4 is strange', ariaLabel: 'What feels off?', onkeydown: e => { if (e.key === 'Enter') writeStory(note.value) } })
       const rv = reel.review, low = rv && !rv.error && !rv.stale && rv.score < 8
       const text = errors.story?.message || (low ? `The editor gave it ${rv.score}/10. Fix what it found, or say what feels off.` : `Read it from 1 to ${reel.lines.length}. Does it make sense?`)
-      return say(text, note, el('button', { textContent: 'Rewrite', onclick: () => writeStory(note.value) }),
+      return say(text, note, el('button', { textContent: 'Rewrite', onclick: () => writeStory(note.value) }), others,
         low ? el('button', { textContent: 'The text is good', onclick: approve }) : main('The text is good', approve),
         ...low ? [main('Fix with ChatGPT', () => writeStory(note.value, null, true))] : [])
     }
@@ -386,19 +473,20 @@ function progress(text, done, total) {
 }
 
 // ---------- the work ----------
-async function writeStory(note = '', job, fix = false) {
+async function writeStory(note = '', job, fix = false, how = {}) {
   const id = reel.id
   if (waiting) return
-  if (!job && !reel.quote.trim()) { $('#quote').focus(); return toast('Type the quote first.') }
-  waiting = 'story'; delete errors.story; rvNews = null; steps()
+  if (!job && !reel.quote.trim()) { if (step !== 'direction') go('direction'); $('#quote').focus(); return toast('Type the quote first.') }
+  waiting = 'story'; drafting = !!how.path; delete errors.story; rvNews = null; steps()
   const before = snapshot()
   try {
-    progress(fix ? 'ChatGPT is fixing the story from the review.' : 'ChatGPT is writing. This usually takes a few minutes.')
-    if (!job) { await flush(); job = (await api(R() + '/story', 'POST', { note, fix })).job }
+    const what = how.label || `ChatGPT is ${fix ? 'fixing the story' : 'writing and checking the facts'}`
+    progress(how.label ? how.label + '.' : fix ? 'ChatGPT is fixing the story from the review.' : 'ChatGPT is writing. This usually takes a few minutes.')
+    if (!job) { await flush(); job = (await api(R() + (how.path || '/story'), 'POST', { note, fix, ...how.body })).job }
     drawStoryBusy()
     await follow(job, j => progress(/review/i.test(j.text || '') ? `${j.text}. ${began(j.began)} so far.`
-      : `ChatGPT is ${fix ? 'fixing the story' : 'writing and checking the facts'}${set.write_with === 'web' ? ' in its browser window (don’t click in it)' : ''}. ${began(j.began)} so far; it usually takes a few minutes.`))
-  } catch (e) { errors.story = e } finally { waiting = null }
+      : `${what}${set.write_with === 'web' ? ' in its browser window (don’t click in it)' : ''}. ${began(j.began)} so far; it usually takes a few minutes.`))
+  } catch (e) { errors.story = e } finally { waiting = null; drafting = false }
   if (reel.id === id) { const e = errors.story; await refresh(id); if (e) { errors.story = e; bar() } else if (fix || note) news(before, true) }
   const o = [...$('#reels').options].find(o => o.value === id); if (o && reel.title) o.textContent = reel.title
 }

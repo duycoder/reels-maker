@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("REEL_STYLES", HERE / "styles"))
 MAX_SAMPLES = 6
-INK_NOTES = ("Say which one thing is the big solid black shape in each picture (a coat, a suit, the cat, a table).\n"
+INK_NOTES = ("Say which one thing is the big solid black shape in each picture (a coat, a suit, a door, a table).\n"
              "Pictures are black, grey and cream. Only the last one has colour: name three simple colour spots, usually with a yellow sun in the top right.")
 
 

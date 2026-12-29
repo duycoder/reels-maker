@@ -64,7 +64,7 @@ dialog h2{margin:0;font-size:24px}dialog .row{margin-top:20px;justify-content:fl
 
 /* ---------- the four big steps ---------- */
 #steps{background:var(--sheet);border-bottom:1.5px solid var(--ink);padding:0 28px}
-#steps ol{list-style:none;margin:0 auto;padding:0;display:grid;grid-template-columns:repeat(4,1fr);max-width:1560px}
+#steps ol{list-style:none;margin:0 auto;padding:0;display:grid;grid-template-columns:repeat(5,1fr);max-width:1560px}
 #steps li{position:relative}
 #steps li+li::before{content:"";position:absolute;left:-14px;top:50%;width:28px;height:1.5px;background:var(--rule);z-index:1}
 #steps button{width:100%;display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:14px;align-items:center;text-align:left;border:0;border-radius:0;background:none;padding:16px 22px 14px;border-bottom:5px solid transparent;white-space:normal}
@@ -175,3 +175,26 @@ fieldset.site .row{margin-top:12px;justify-content:flex-start}
 #strip .line.aim .sheet{outline:3px solid var(--pencil);outline-offset:2px}
 .sheet .pastehint{display:none;position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12.5px;color:var(--soft)}
 #strip .line.aim .sheet.bare .pastehint{display:block}
+
+/* ---------- the story in Vietnamese ---------- */
+.vihead{flex-wrap:nowrap;align-items:flex-start}.vihead h2{flex:0 1 auto}
+.vibtn{margin-top:22px;padding:4px 12px;font-size:14px}
+.vibtn.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.vi{margin:4px 0 0;padding:6px 10px;background:var(--pencil-pale);border-left:4px solid var(--blue);border-radius:2px;font-size:15px}
+.vi.wait{background:#f1f3f4;border-left-color:var(--rule)}.vi.wait button{padding:2px 10px;font-size:13.5px;margin-left:6px}
+.storyline .viline{grid-column:2/-1}
+.viline b{display:block;font-weight:600}.viline span{display:block;font-size:14px;color:var(--soft)}
+.line .viline{margin-top:4px}
+.vibox{margin:22px 0 0;background:var(--sheet);border:1.5px solid var(--blue);border-radius:4px;padding:12px 18px}
+.vibox h2{font-size:18px;margin:0}.vibox p{margin:8px 0 0;max-width:80ch}.vibox .bad{color:var(--wrong)}
+
+/* ---------- directions to pick from ---------- */
+.directions{margin:26px 0 0;background:var(--sheet);border:1.5px solid var(--ink);border-radius:4px;padding:14px 18px}
+.directions.dim{opacity:.6}
+.directions h2{font-size:20px;margin:0}
+.dirs{list-style:none;margin:14px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.dirs li{border:1.5px solid var(--rule);border-radius:4px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.dirs h3{margin:0;font-size:17px}.dirs p{margin:0}.dirs .twist{color:var(--blue);font-size:15px}
+.dirs details{margin-top:2px}.dirs details p{font-size:14px;color:var(--soft);margin-top:4px}
+.dirs button{margin-top:auto;align-self:flex-start}
+.storyquote{font:400 26px/1.25 Kalam,PatrickHand,cursive;margin:0 0 6px}

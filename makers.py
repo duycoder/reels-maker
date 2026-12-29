@@ -1,5 +1,6 @@
 """ChatGPT (through the Codex login on this computer) writes. Gemini or Codex draws."""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -137,6 +138,7 @@ HOW LONG
 - As many pictures as the story needs, between 4 and 10. Most good ones need 5 to 7. Never add a picture just to fill time: if two lines show the same thing, merge them.
 
 THE STORY
+- Surprise first. The first idea that comes to mind is the quote's literal picture (a gym or a hill for "struggle builds strength", a mirror for "be yourself"). Throw it away: every viewer has seen it and knows the ending from line 1. Find an everyday situation where the quote turns out to be true in a way people don't expect, with something they don't see coming, that still makes them think "that's me".
 - One person, one small situation, told as cause and effect. Find the story inside the quote first: what does the quote say happens, or goes wrong, when people ignore it? Tell exactly that.
 - Before writing, put the quote's claim in one sentence, as a mechanism (for "Be yourself; everyone else is already taken": a copy loses because the original is already there, and what is yours wins because nobody else has it). The complication must be that mechanism biting the person, and the turn must be the person seeing it. Write the story so it fits this quote and no other.
 - A cause is something a character does or sees because of the line before. Coincidences and accidents (two people bump into each other, an object happens to be in a bag) are not causes, even with "so" or "but" written in front.
@@ -156,7 +158,7 @@ THE PICTURES
 - One simple visual joke each, one or two characters, almost no background. Nothing that needs reading.
 - The caption is added later by the app: never put a caption, speech bubble, sign or any words in the picture description.
 - Describe what happens and how the characters feel, in two or three sentences. Don't repeat style words (ink, watercolour, paper, "single-panel gag"): the artist already has THE ART STYLE.
-- The same characters return. Describe them once in `characters`: only face, hair, body and clothes, never the art style. The page has a mascot: a big, grumpy, fluffy black cat. Give it a small role in the story (it reacts, it knows better, it gets the last laugh) or leave it out.
+- The same characters return. Describe them once in `characters`: only face, hair, body and clothes, never the art style. Only the characters the story needs: no pets or sidekicks added for decoration.
 - All original. No real people, brands, logos, or anything that looks like a known film or cartoon character. Everyone is dressed.
 - Follow THE ART STYLE below when you describe each picture.
 
@@ -183,6 +185,7 @@ Before answering, write it, then act as a strict editor who wants to reject it:
 4. Say which pictures earn each part of the quote. If a part isn't earned, change the story, not the quote.
 5. Swap test: would another common quote ("Stay hungry", "Never give up") fit these pictures just as well? Then the story doesn't show this quote's mechanism yet: fix it.
 6. Picture test: could someone who sees only the pictures, without captions, say why the ending happens? If not, put the cause in a picture.
+7. Surprise test: could a viewer guess the ending from line 1? Is it the quote's literal picture? Then find a less obvious situation.
 Then answer with the fixed version."""
 
 
@@ -230,6 +233,60 @@ def write_story(quote, idea="", current=None, note="", style=None, ask=ask, chat
     return fit_story(s or ask(whole_question(quote, idea, current, note, style, (chat or {}).get("comments")), STORY, search=True))
 
 
+# ---------- directions first: a few short ideas to pick from, then the whole story ----------
+DIRECTIONS = _obj(claim=TEXT, directions=dict(type="array", items=_obj(title=TEXT, premise=TEXT, twist=TEXT, vi_title=TEXT, vi_premise=TEXT, vi_twist=TEXT)))
+DIRECTION_RULES = """DIRECTIONS FIRST
+Don't write the story yet. First propose 4 directions for it, so the page owner can pick one.
+- claim: the quote's claim in one sentence, as a mechanism.
+- Throw away the first idea that comes to mind: it is the quote's literal picture, and every viewer has seen it.
+- The 4 directions are 4 different everyday situations (different people, places and kinds of problem), not 4 versions of one idea.
+- Each must still work by THE STORY rules: a want, an attempt that causes its own complication, a turn with a visible cause, and an ending that proves this quote and no other.
+- title: a few words. premise: the whole story in two or three plain sentences, from the start to the ending. twist: in one sentence, what the viewer won't see coming, or why they will think "that's me".
+- vi_title, vi_premise, vi_twist: the same in natural, everyday Vietnamese, for a page owner who reads Vietnamese.
+- No captions, pictures or fact checks yet."""
+
+
+def directions_question(quote, idea, style, avoid):
+    p = [RULES]
+    if style:
+        p.append("THE ART STYLE\n" + style_words(style))
+    p += ["", "THE QUOTE\n" + quote]
+    if idea:
+        p.append("WHAT THE PAGE OWNER WANTS\n" + idea)
+    if avoid:
+        p.append("ALREADY TURNED DOWN\nThe page owner didn't want these. Every new direction must be clearly different from them:\n" + "\n".join("- " + a for a in avoid))
+    return "\n\n".join(p + [DIRECTION_RULES])
+
+
+def propose_directions(quote, idea, style, avoid, ask):
+    """A few short directions for the story, in English and Vietnamese, to choose from before anything is written in full."""
+    r = ask(directions_question(quote, idea, style, avoid), DIRECTIONS, timeout=600)
+    keys = ("title", "premise", "twist", "vi_title", "vi_premise", "vi_twist")
+    items = [{k: str(d.get(k) or "").strip() for k in keys} for d in r.get("directions") or [] if isinstance(d, dict) and str(d.get("premise") or "").strip()][:6]
+    if len(items) < 2:
+        raise Problem("ChatGPT sent back too few directions. Try again.")
+    return dict(claim=str(r.get("claim") or ""), items=items)
+
+
+def direction_text(d):
+    return d["title"] + ": " + d["premise"] + ("\nWhat makes it work: " + d["twist"] if d.get("twist") else "")
+
+
+def write_direction(quote, idea, d, note, style, ask, chat=None):
+    """The whole story from the chosen direction: in the chat that proposed it, or in a new one if that is gone."""
+    if chat and chat.get("url"):
+        try:
+            return fit_story(ask("\n\n".join([
+                "Write the whole story now, from the direction below. Everything above still counts: the rules and the art style.",
+                "THE DIRECTION\n" + direction_text(d), *(["THE PAGE OWNER'S NOTE\n" + note] if note else []),
+                "Keep what makes this direction surprising. Do the strict editor check from the rules, check the facts, then answer with the whole story."]), STORY, search=True))
+        except ChatGone:
+            desklog.say("The chat with the directions is gone, so ChatGPT starts a new one")
+            chat["url"] = ""
+    want = "\n".join(x for x in (idea, "Write the story from this direction:\n" + direction_text(d), note) if x)
+    return fit_story(ask(whole_question(quote, want, None, "", style, None), STORY, search=True))
+
+
 def whole_question(quote, idea, current, note, style, comments):
     p = [RULES]
     if style:
@@ -265,7 +322,7 @@ def fit_story(s):
 
 
 # ---------- the editor: a second opinion on the story ----------
-CRITERIA = ["causality", "turn", "proof", "escalation", "quote", "natural", "hook"]
+CRITERIA = ["causality", "turn", "proof", "escalation", "quote", "natural", "hook", "surprise"]
 REVIEW = _obj(
     score=dict(type="integer"), summary=TEXT,
     criteria=dict(type="array", items=_obj(name=dict(type="string", enum=CRITERIA), ok=dict(type="boolean"), note=TEXT)),
@@ -284,10 +341,11 @@ Judge each of these, with ok true or false and one short reason that names line 
 - quote: the quote is the logical conclusion of what was shown, and every part of it is earned. Say which lines earn each part, or which part is not earned.
 - natural: people would really act this way; nothing feels forced, nothing needs explaining, the motivation is shown, not just said.
 - hook: line 1 makes a viewer stop scrolling, and the situation is one most viewers have lived.
+- surprise: the story is not the quote's literal picture (a gym or a hill for "struggle builds strength"), and a viewer could not guess the ending from line 1. Something in it is unexpected, funny or newly seen.
 
 problems: up to 5 concrete problems, the worst first, each with the line number (0 for the whole story) and a specific fix (what to change, not "make it better").
 score: 1 to 10, by this scale: 9-10 nothing worth changing; 8 only polish left, ready to draw; 6-7 one or two real gaps in the logic;
-4-5 the logic breaks in several places; 1-3 there is no story yet. If proof fails, the score is at most 6: the story is about something else. summary: one sentence, the main thing to fix (or why it works).
+4-5 the logic breaks in several places; 1-3 there is no story yet. If proof fails, the score is at most 6: the story is about something else. If surprise fails, the score is at most 7: it is correct but nobody would share it. summary: one sentence, the main thing to fix (or why it works).
 Only flag what a viewer would really notice. Do not invent problems to fill the list: an empty list is fine for a good story."""
 
 EARLIER_RULES = """
@@ -341,7 +399,33 @@ HOW TO FIX
 - After the change, read the whole story again for continuity: every object, place, person and action in a changed line
   must agree with every other line (nothing used after it was thrown away, nobody holding what someone else holds).
   Adjust the other lines only where continuity needs it.
-- Do not add new ideas, characters or jokes that no problem asked for. The number of lines may change only if a problem needs it."""
+- Do not add new ideas, characters or jokes that no problem asked for. The number of lines may change only if a problem needs it.
+- Keep what makes the story surprising and funny. Don't fix the logic by adding pictures that only explain."""
+
+
+VI = _obj(title=TEXT, quote=TEXT, characters=TEXT, meaning=TEXT, lines=dict(type="array", items=_obj(text=TEXT, picture=TEXT)))
+VI_RULES = """Translate this short cartoon reel into Vietnamese for a Vietnamese reader who wants to understand the English story.
+- Natural, everyday Vietnamese, not word for word. Keep each caption short and keep its joke or its tone.
+- One translated line for every line, in the same order: the caption as text, the picture description as picture.
+- quote: the quote in Vietnamese, as a Vietnamese reader would say it.
+- meaning: in three or four plain sentences, how the story works: what the person wants, what goes wrong and why, what makes them change, and how that proves the quote.
+- Do not add or drop anything else."""
+
+
+def story_key(reel):
+    """What a translation was made from: when this changes, the translation is out of date."""
+    parts = [reel.get("quote", ""), reel.get("title", ""), reel.get("characters", "")] + [l["text"] + "\n" + l["picture"] for l in reel["lines"]]
+    return hashlib.sha1("\n\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def translate_story(reel, ask):
+    """The story in Vietnamese, so that it can be read and checked."""
+    story = "\n".join(f"{i}. {l['text']}\n   picture: {l['picture']}" for i, l in enumerate(reel["lines"], 1))
+    r = ask(VI_RULES + "\n\nTITLE\n" + reel.get("title", "") + "\n\nTHE QUOTE\n" + reel["quote"] + "\n\nCHARACTERS\n" + reel.get("characters", "") + "\n\nTHE STORY\n" + story, VI, timeout=300)
+    lines = [dict(text=str(x.get("text", "")), picture=str(x.get("picture", ""))) for x in r.get("lines") or [] if isinstance(x, dict)]
+    if len(lines) != len(reel["lines"]):
+        raise Problem(f"The translation came back with {len(lines)} lines instead of {len(reel['lines'])}. Try again.")
+    return dict(of=story_key(reel), lines=lines, **{k: str(r.get(k, "")) for k in ("title", "quote", "characters", "meaning")})
 
 
 def reword(picture, characters, ask=ask):

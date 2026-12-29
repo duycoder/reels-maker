@@ -165,6 +165,13 @@ def reviewer(s, log=lambda t: None):
     return lambda prompt, schema, search=False, timeout=600: makers.ask_web(lambda text: web_ai.ask(site, text, [], s, log, timeout), prompt, schema, search)
 
 
+def translator(s):
+    """Who puts the story into Vietnamese: Claude Sonnet (quick, a few cents), else whoever writes the story."""
+    if makers.claude_bin():
+        return lambda prompt, schema, search=False, timeout=300: makers.ask_claude(prompt, schema, "sonnet", timeout)
+    return asker(s)
+
+
 def run_review(rid, j, earlier=None):
     j["text"] = "The editor is reviewing the story"
     r, s = film.load(folder(rid)), settings()
@@ -230,6 +237,8 @@ def view(rid):
         l["marked"] = bool(l.get("marked")) and bool(l["has"]) and not l["clip"]
     if not r.get("style"):
         r["style"] = styles.default_id() if r["lines"] else ""          # reels made before the style library
+    if r.get("vi"):
+        r["vi"]["stale"] = r["vi"].get("of") != makers.story_key(r) if r["lines"] else True
     r["video"] = stamp(f / "reel.mp4")
     r["seconds"] = round(film.timing(r)[0] * sum(film.timing(r)[1]), 1) if r["lines"] else 0
     r["busy"] = {j["what"]: k for k, j in jobs.items() if j["reel"] == rid and j["state"] == "running"}
@@ -503,14 +512,26 @@ def story(rid):
             raise Problem("There's no review to fix yet. Press Review first.")
         note = makers.review_note(rv) + (("\nAlso: " + note) if note else "")
 
+    pick = b.get("direction")
+
     def work(j):
         r = film.load(folder(rid))
         if not r["quote"].strip():
             raise Problem("Type the quote first.")
-        chat = story_chat(r)
-        s = makers.write_story(r["quote"], r.get("idea", ""), r if r["lines"] else None, note, style_of(r), asker(settings(), lambda t: j.update(text=t), chat), chat)
-        if r["lines"]:
-            chat["comments"] = (chat["comments"] + [(note or "It isn't convincing. Try a different idea.").split("\nHOW TO FIX")[0][:2000]])[-6:]
+        if pick is not None:                                                # the whole story from the direction you chose
+            ds = r.get("directions") or {}
+            try:
+                d = ds["items"][int(pick)]
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise Problem("That direction is gone. Draft the directions again.")
+            desklog.say(f"Writing direction {int(pick) + 1}: {d['title']}")
+            chat = dict(ds.get("chat") or {}, comments=[])
+            s = makers.write_direction(r["quote"], r.get("idea", ""), d, note, style_of(r), asker(settings(), lambda t: j.update(text=t), chat), chat)
+        else:
+            chat = story_chat(r)
+            s = makers.write_story(r["quote"], r.get("idea", ""), r if r["lines"] else None, note, style_of(r), asker(settings(), lambda t: j.update(text=t), chat), chat)
+            if r["lines"]:
+                chat["comments"] = (chat["comments"] + [(note or "It isn't convincing. Try a different idea.").split("\nHOW TO FIX")[0][:2000]])[-6:]
 
         desklog.say(f"Story written: “{s['title']}”, {len(s['lines'])} lines")
         for n, l in enumerate(s["lines"], 1):
@@ -522,10 +543,37 @@ def story(rid):
             if r["lines"]:                                                  # one step back stays possible
                 r["previous"] = {k: r[k] for k in STORY_KEYS + ("review",) if k in r}
             r["chat"] = chat
+            if pick is not None:
+                r["directions"].update(open=False, picked=int(pick))
             swap_story(rid, r, dict({k: s[k] for k in ("title", "characters", "credit", "post", "checks", "lines")}, summary=s["idea"]))
         save(rid, change)
         run_review(rid, j, earlier)
     return start(rid, "story", work)
+
+
+@app.post("/api/reels/<rid>/directions")
+def directions(rid):
+    """Before the whole story: a few short directions to choose from. Asking again gives new ones, unlike those turned down."""
+    def work(j):
+        r = film.load(folder(rid))
+        if not r["quote"].strip():
+            raise Problem("Type the quote first.")
+        old = r.get("directions") or {}
+        avoid = (old.get("avoid", []) + [d["title"] + ": " + d["premise"] for d in old.get("items", [])]) if old.get("quote") == r["quote"] else []
+        if r["lines"] and r.get("summary") and not old.get("open"):
+            avoid.append((r.get("title") or "The current story") + ": " + r["summary"])
+        avoid = list(dict.fromkeys(avoid))[-16:]
+        chat = dict(url="", quote=r["quote"], style=makers.style_words(style_of(r)), comments=[])
+        got = makers.propose_directions(r["quote"], r.get("idea", ""), style_of(r), avoid, asker(settings(), lambda t: j.update(text=t), chat))
+        desklog.say(f"{len(got['items'])} directions: " + " | ".join(d["title"] for d in got["items"]))
+        save(rid, lambda r: r.update(directions=dict(got, quote=r["quote"], avoid=avoid, chat=chat, open=True)))
+    return start(rid, "story", work)
+
+
+@app.post("/api/reels/<rid>/directions/close")
+def close_directions(rid):
+    save(rid, lambda r: (r.get("directions") or {}).update(open=False))
+    return jsonify(view(rid))
 
 
 def story_chat(r):
@@ -567,6 +615,19 @@ def review(rid):
         raise Problem("Write the story first.")
     rv = film.load(folder(rid)).get("review")
     return start(rid, "story", lambda j: run_review(rid, j, rv if rv and not rv.get("stale") else None))
+
+
+@app.post("/api/reels/<rid>/translate")
+def translate(rid):
+    """The story in Vietnamese, kept with the reel until the story changes."""
+    if not film.load(folder(rid))["lines"]:
+        raise Problem("Write the story first.")
+
+    def work(j):
+        j["text"] = "Claude is translating the story into Vietnamese"
+        vi = makers.translate_story(film.load(folder(rid)), translator(settings()))
+        save(rid, lambda r: r.update(vi=vi))
+    return start(rid, "translate", work)
 
 
 def set_aside(f, i, clip_only=False):

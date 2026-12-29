@@ -65,6 +65,9 @@ def codex(where, picture):
                 note = "changed" if "COMMENT ON IT" in text else "new"
                 L = [dict(text=f"Line {{k}} is {{note}}.", picture=f"A man and a cat, scene {{k}}.", motion="breathe", mood="playful", sound="none") for k in range(1, 10)]
                 out = dict(title="A test story", idea="It says something.", characters="A man.", credit="", post="Post", lines=L, checks=[dict(claim="X", verdict="unsure", note="Could not confirm.", url="")])
+            elif "directions" in shape["properties"]:
+                assert "DIRECTIONS FIRST" in text and "THE QUOTE" in text
+                out = dict(claim="It works.", directions=[dict(title=f"Idea {{k}}", premise=f"Premise {{k}}.", twist="Twist.", vi_title=f"Ý {{k}}", vi_premise=f"Tóm tắt {{k}}.", vi_twist="Bất ngờ.") for k in range(1, 5)])
             elif "criteria" in shape["properties"]:
                 assert "Judge it; do not rewrite it" in text
                 out = dict(score=6, summary="The turn has no cause.", criteria=[dict(name="turn", ok=False, note="Line 7 has no cause.")], problems=[dict(line=7, problem="Why?", fix="Show it.")])

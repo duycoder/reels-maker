@@ -20,9 +20,10 @@
 <nav id="steps" aria-label="Steps" hidden>
   <ol>
     <li><button data-step="style"><span class="n">1</span><span class="t">Art style</span><span class="s"></span></button></li>
-    <li><button data-step="story"><span class="n">2</span><span class="t">Story</span><span class="s"></span></button></li>
-    <li><button data-step="images"><span class="n">3</span><span class="t">Images</span><span class="s"></span></button></li>
-    <li><button data-step="video"><span class="n">4</span><span class="t">Video</span><span class="s"></span></button></li>
+    <li><button data-step="direction"><span class="n">2</span><span class="t">Direction</span><span class="s"></span></button></li>
+    <li><button data-step="story"><span class="n">3</span><span class="t">Story</span><span class="s"></span></button></li>
+    <li><button data-step="images"><span class="n">4</span><span class="t">Images</span><span class="s"></span></button></li>
+    <li><button data-step="video"><span class="n">5</span><span class="t">Video</span><span class="s"></span></button></li>
   </ol>
 </nav>
 
@@ -44,25 +45,45 @@
     </div>
   </section>
 
-  <!-- 2. story -->
-  <section id="p-story" class="panel" hidden>
+  <!-- 2. direction -->
+  <section id="p-direction" class="panel" hidden>
     <div class="storytop">
       <div>
         <label for="quote">Quote</label><textarea id="quote" class="quotebox" rows="2" placeholder="Be yourself; everyone else is already taken"></textarea>
         <label for="idea">Your own idea <span class="soft">(optional)</span></label><textarea id="idea" rows="2" placeholder="Make it about people who are always late"></textarea>
       </div>
       <div class="storyinfo">
-        <h2 id="title"></h2>
+        <h2>Hướng truyện · Direction</h2>
+        <p>ChatGPT đưa ra 4 hướng truyện ngắn, mỗi hướng là cả câu chuyện trong 2–3 câu và điểm bất ngờ. Chọn một hướng, rồi ở bước Story nó viết chi tiết.</p>
+        <p class="soft">ChatGPT proposes four short directions, avoiding the quote's obvious, literal picture. Pick one; the Story step writes it in full.</p>
+      </div>
+    </div>
+    <section id="directions" class="directions" hidden></section>
+  </section>
+
+  <!-- 3. story -->
+  <section id="p-story" class="panel" hidden>
+    <div class="storytop">
+      <div class="storyinfo">
+        <p class="label">Quote</p>
+        <p id="storyquote" class="storyquote"></p>
+        <p id="storydir" class="soft"></p>
+      </div>
+      <div class="storyinfo">
+        <div class="row vihead"><h2 id="title"></h2><span class="grow"></span><button id="vitoggle" class="vibtn" aria-pressed="false" title="Show the story in Vietnamese under each line">Tiếng Việt</button></div>
+        <p id="vititle" class="vi" lang="vi" hidden></p>
         <p id="storyidea"></p>
         <p id="facts" class="soft"></p>
       </div>
     </div>
+    <section id="vibox" class="vibox" lang="vi" hidden></section>
     <section id="review" class="review" hidden></section>
     <ol id="lines" class="lines"></ol>
     <section class="under" id="storyunder">
       <div id="checks"></div>
       <div id="cast"><h2><label for="characters">Characters</label></h2>
         <textarea id="characters" rows="5"></textarea>
+        <p id="vicast" class="vi" lang="vi" hidden></p>
         <p class="hint">Every picture is drawn from this description, so faces and clothes stay the same.</p>
       </div>
     </section>
