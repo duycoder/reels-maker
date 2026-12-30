@@ -136,7 +136,7 @@ RULES = """You write very short cartoon reels for a Facebook page: a few picture
 Your only job now is the text and a description of each picture. Do not write files or run commands. Answer only in the requested shape.
 
 HOW LONG
-- As many pictures as the story needs, between 4 and 10. Most good ones need 5 to 7. Never add a picture just to fill time: if two lines show the same thing, merge them.
+- As many pictures as the story needs: no fixed number. A simple story may need 4, a story with two times of life may need 14. Never add a picture just to fill time: if two lines show the same thing, merge them. Never cut a picture the story needs to fit a number.
 
 THE STORY
 - Surprise first. The first idea that comes to mind is the quote's literal picture (a gym or a hill for "struggle builds strength", a mirror for "be yourself"). Throw it away: every viewer has seen it and knows the ending from line 1. Find an everyday situation where the quote turns out to be true in a way people don't expect, with something they don't see coming, that still makes them think "that's me".
@@ -329,8 +329,8 @@ def whole_question(quote, idea, current, note, style, comments):
 
 def fit_story(s):
     """An answer from the web page isn't held to the shape, so make it fit."""
-    s["lines"] = [l for l in s.get("lines", []) if isinstance(l, dict) and str(l.get("text", "")).strip()][:12]          # the rules ask for 4 to 10
-    if len(s["lines"]) < 4:
+    s["lines"] = [l for l in s.get("lines", []) if isinstance(l, dict) and str(l.get("text", "")).strip()]          # as many as the story needs
+    if len(s["lines"]) < 3:
         raise Problem("ChatGPT sent back too few lines. Try again.")
     for l in s["lines"]:
         l["text"], l["picture"] = str(l["text"]).strip(), no_caption(str(l.get("picture", "")))

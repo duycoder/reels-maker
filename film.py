@@ -551,7 +551,7 @@ def music(folder, reel, acting, pops, out):
     lines = [dict(beats=k, mood=l.get("mood", "playful"), sound=l.get("sound", "none"), pops=p, hits=hits(a, k * b, i == n - 1))
              for i, (k, l, p, a) in enumerate(zip(beats, reel["lines"], pops, acting))]
     track = music_file(folder) if want.get("mode") == "file" else None
-    if track or want.get("mode") == "story" and (reel.get("score") or {}).get("beats") == beats:
+    if track or want.get("mode", "story") == "story" and (reel.get("score") or {}).get("beats") == beats:   # no music written yet: the simple tune
         score.compose(lines, b, reel.get("seed", 1), out, plan=reel.get("score"), track=track, start=float(want.get("start") or 0))
         return "alimiter=limit=0.89:level=false"                       # quiet moments stay quiet
     tune.compose(lines, reel.get("seed", 1), str(out))

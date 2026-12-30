@@ -220,7 +220,58 @@ const dirsOpen = () => !!reel.directions?.open && reel.directions.quote === reel
 const picked = () => reel.directions?.picked != null && reel.directions.quote === reel.quote ? reel.directions.items[reel.directions.picked] : null
 function drawDirection() {
   keep('#quote', reel.quote); keep('#idea', reel.idea)
-  drawDirections()
+  if (!reel.quote.trim() && ideasShownFor !== reel.id) { ideasShownFor = reel.id; safely(() => openIdeas(true))() }      // no quote yet: today's ideas open by themselves
+  drawIdeas(); drawDirections()
+}
+
+// quote ideas for today: quotes from free quote sites, scored by Claude for how good a story each can become
+let ideas = null, ideasShownFor = null, ideasOpen = false, ideasJob = null, ideasText = '', ideasError = '', ideasAll = false
+const SCORE_NAMES = [['story', 'Truyện', 'Story potential'], ['surprise', 'Bất ngờ', 'Surprise room'], ['emotion', 'Cảm xúc', 'Emotion and share'], ['today', 'Hôm nay', 'Today’s mood'], ['channel', 'Kênh', 'Channel fit']]
+async function openIdeas(auto = false) {
+  ideasOpen = auto || !ideasOpen || !!ideasJob
+  if (ideasOpen && !ideas) ideas = await api('quotes')
+  drawIdeas()
+  if (ideasOpen && !auto && !ideas.items && !ideasJob && !ideasError) findIdeas()       // opening by itself never starts Claude
+}
+async function findIdeas() {
+  ideasError = ''; ideasText = 'Looking for today’s quotes'; ideasJob = (await api('quotes', 'POST', {})).job; drawIdeas()
+  try {
+    await follow(ideasJob, j => { ideasText = j.text + ' · ' + began(j.began); if (step === 'direction') drawIdeas() })
+    ideas = await api('quotes'); ideasAll = false
+  } catch (e) { ideasError = e.message } finally { ideasJob = null; if (step === 'direction') drawIdeas() }
+}
+async function useQuote(q) {
+  if (reel.lines.length && reel.quote.trim() !== q.text && !confirm('This reel already has a story for another quote. Use this quote anyway? The story stays until you draft new directions.')) return
+  change({ quote: q.text }); $('#quote').value = q.text; await flush()
+  ideasOpen = false; drawIdeas(); steps(); bar()
+  $('#quote').scrollIntoView({ block: 'center' }); toast('Quote set. Next: draft 4 directions.')
+}
+function drawIdeas() {
+  const box = $('#quoteideas')
+  $('#ideasbtn').textContent = ideasOpen ? 'Ẩn gợi ý · Hide ideas' : '✦ Xem gợi ý · Show ideas'
+  $('#ideasbtn').className = ideasOpen ? '' : 'main'
+  box.hidden = !ideasOpen
+  if (!ideasOpen) return
+  const items = ideas?.items || [], good = items.filter(q => !q.drop), shown = ideasAll ? items : good.slice(0, 8)
+  const again = el('button', { textContent: items.length ? 'Tìm lại · Find again' : 'Tìm · Find', disabled: !!ideasJob, title: 'Looks at the quote sites again and scores everything anew (a few minutes of Claude)', onclick: safely(findIdeas) })
+  const head = el('div', { className: 'row' },
+    el('div', {}, el('h2', { textContent: 'Câu hay nhất hôm nay · Today’s best quotes' }),
+      el('p', { className: 'hint', textContent: ideasJob ? '● ' + ideasText : ideasError ? '' : items.length ? `${good.length} quotes scored for ${ideas.day}${ideas.notes?.length ? ' (' + ideas.notes.join(', ') + ')' : ''}. Điểm = truyện 30% · bất ngờ 25% · cảm xúc 20% · hôm nay 15% · kênh 10%.` : 'Claude scores each quote by how good a story it can become.' })),
+    el('span', { className: 'grow' }), again)
+  if (ideasError) return box.replaceChildren(head, el('p', { className: 'bad', textContent: ideasError }))
+  box.classList.toggle('dim', !!ideasJob)
+  box.replaceChildren(head,
+    el('ol', { className: 'dirs ideas' }, ...shown.map(q => el('li', { className: q.drop ? 'dropped' : '' },
+      el('div', { className: 'row' }, el('b', { className: 'big', textContent: q.score.toFixed(1) }), el('span', { className: 'soft', textContent: (q.author || 'Unknown') + ' · ' + q.source })),
+      el('h3', { lang: 'en', textContent: '“' + q.text + '”' }),
+      q.quote_vi ? el('p', { lang: 'vi', className: 'soft', textContent: q.quote_vi }) : null,
+      q.drop ? el('p', { className: 'bad', textContent: 'Bỏ qua · Left out: ' + q.drop }) : null,
+      q.hook_vi ? el('p', { lang: 'vi', className: 'twist' }, el('b', { textContent: 'Ý tưởng: ' }), q.hook_vi) : null,
+      q.why_vi ? el('p', { lang: 'vi', className: 'hint' }, q.why_vi) : null,
+      el('p', { className: 'scores' }, ...SCORE_NAMES.map(([k, vi, en]) => el('span', { title: en, textContent: `${vi} ${q[k]}` }))),
+      q.hook ? el('details', {}, el('summary', { textContent: 'English' }), el('p', {}, q.hook)) : null,
+      el('button', { className: q.drop ? '' : 'main', textContent: 'Dùng câu này · Use this quote', disabled: !!ideasJob, onclick: safely(() => useQuote(q)) })))),
+    items.length > shown.length || ideasAll ? el('button', { className: 'quiet', textContent: ideasAll ? 'Chỉ hiện 8 câu tốt nhất · Show the best 8' : `Xem tất cả ${items.length} câu · Show all ${items.length}`, onclick: () => { ideasAll = !ideasAll; drawIdeas() } }) : null)
 }
 
 // 3. story
@@ -450,7 +501,7 @@ function bar() {
   }
   if (step === 'direction') {
     const err = errors.story?.message, others = el('button', { textContent: 'Other directions', title: 'ChatGPT proposes four new directions, unlike the ones turned down', onclick: draftDirections })
-    if (!reel.quote.trim()) return say('Type the quote first.')
+    if (!reel.quote.trim()) return say('Type the quote, or pick one of today’s quote ideas.', main('✦ Quote ideas for today', safely(async () => { if (!ideasOpen) await openIdeas(); $('#quoteideas').scrollIntoView({ block: 'start', behavior: 'smooth' }) })))
     if (dirsOpen()) return say(err || (reel.lines.length ? 'Pick a direction to replace the current story, or keep it.' : 'Pick a direction. ChatGPT then writes the whole story.'), others)
     if (!reel.lines.length) return say(err || 'Next: ChatGPT proposes four directions for the story. You pick one, then it writes it in full.', main('Draft 4 directions', draftDirections))
     return say(err || `The story is written${picked() ? ' from “' + (picked().vi_title || picked().title) + '”' : ''}.`, el('button', { textContent: 'New directions', title: 'Four new directions, unlike the ones turned down. The current story stays until you pick one.', onclick: draftDirections }), next('story'))
@@ -624,6 +675,7 @@ async function copyPrompt(i) {
 $('#reels').onchange = safely(async e => { await flush(); await flushStyle(); batch && (batch.stop = true); await open(e.target.value) })
 $('#new').onclick = safely(async () => { if (reel) await flush(); const r = await api('reels', 'POST', {}); await list(r.id, 'style') })
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close())
+$('#ideasbtn').onclick = safely(openIdeas)
 $('#quote').oninput = e => { change({ quote: e.target.value }); steps(); if (!reel.lines.length) bar() }
 $('#idea').oninput = e => change({ idea: e.target.value })
 $('#post').oninput = e => change({ post: e.target.value })

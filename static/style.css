@@ -199,4 +199,11 @@ fieldset.site .row{margin-top:12px;justify-content:flex-start}
 .dirs h3{margin:0;font-size:17px}.dirs p{margin:0}.dirs .twist{color:var(--blue);font-size:15px}
 .dirs details{margin-top:2px}.dirs details p{font-size:14px;color:var(--soft);margin-top:4px}
 .dirs button{margin-top:auto;align-self:flex-start}
+.ideasbar{display:flex;gap:18px;align-items:center;flex-wrap:wrap;background:var(--pencil-pale);border:2px solid var(--blue);border-radius:6px;padding:16px 20px;margin:0 0 22px}
+.ideasbar>div{flex:1;min-width:260px}.ideasbar h2{margin:0;font-size:22px}.ideasbar .hint{max-width:none}
+.ideasbar button{font-size:18px;padding:12px 22px}
+#quoteideas{margin:0 0 22px}#quoteideas>.quiet{margin-top:12px}
+.ideas .big{font-size:26px;line-height:1;color:var(--blue)}.ideas .row{align-items:baseline;gap:10px}
+.ideas h3{font-size:16px}.ideas .scores{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:13px;color:var(--soft)}
+.ideas li.dropped{opacity:.6}.directions .bad{color:var(--wrong);margin:8px 0 0}
 .storyquote{font:400 26px/1.25 Kalam,PatrickHand,cursive;margin:0 0 6px}

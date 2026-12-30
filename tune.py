@@ -210,11 +210,25 @@ def compose(lines, seed, out):
 
     at, turn = 0, 0
     lead = False
+    gloomy = sum(l["mood"] in ("sad", "tender") for l in lines[:-1]) * 2 > len(lines) - 1     # a sad story doesn't end on a jolly tune
     for i, l in enumerate(lines):
         n, mood, last = l["beats"], l["mood"], i == len(lines) - 1
         if last:
-            mood = "finale"
-        if mood == "sad":
+            mood = "farewell" if gloomy else "finale"
+        if mood == "farewell":                                                            # slow and soft, the tune once more, a quiet last chord
+            body = max(2, n - 2)
+            chords = [tender[k % len(tender)] for k in range(body // 2)]
+            for k, c in enumerate(chords):
+                r1, _, ch = CH[c]
+                s.put(s.piano(r1 + 12, 2.2, .3), at + 2 * k, .13, -.1, .6)
+                s.put(s.pad((r1 + 12, *ch), 2 * s.B + .9), at + 2 * k, .009, 0, .5)
+            for k, (b, h) in enumerate(motif[: max(2, body // 2)]):
+                if .5 + k * 1.3 < body - .4:
+                    s.put(s.toy(near(chords[int((.5 + k * 1.3) // 2) % len(chords)], h)), at + .5 + k * 1.3, .07, .25, .5)
+            for j, m in enumerate((41, 53, 57, 60, 65)):
+                s.put(s.piano(m, 3.0, .3), at + body, .11, -.3 + .1 * j, .6, late=.06 * j)
+            s.put(s.pad((53, 57, 60, 65), 3.2), at + body, .008, 0, .6)
+        elif mood == "sad":
             chords = [minor[(turn + k) % len(minor)] for k in range(n // 2)]
             for k, c in enumerate(chords):
                 s.comp(at + 2 * k, c, .62, False)

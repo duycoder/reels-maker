@@ -21,6 +21,7 @@ import film
 import flow
 import makers
 import puppet
+import quotes
 import styles
 import tune
 import web_ai
@@ -61,7 +62,7 @@ ACTIONS = dict(
     remove_sample="Remove {name} from style {sid}", analyze_style="Analyse style {sid}", new_reel="New reel", put_reel="Save changes", delete_reel="Delete the reel",
     story="Write the story", previous="Switch to the earlier version", review="Review the story", draw="Draw picture {n}", clean="Remove marker from picture {n}",
     reword="Reword scene {n}", animate="Animate picture {n} with Flow", still="Go back to the still picture {n}", add_file="Add a file to line {n}", make_film="Make the video", new_music="Change the music", music_back="Go back to the earlier music", add_music="Add a music file", prompt="Copy the prompt of picture {n}", put_settings="Save settings",
-    check="Check the connections")
+    check="Check the connections", find_quotes="Find quote ideas for today")
 opened = dict(reel="")
 
 
@@ -240,7 +241,7 @@ def view(rid):
     if r.get("vi"):
         r["vi"]["stale"] = r["vi"].get("of") != makers.story_key(r) if r["lines"] else True
     r["video"], r["video_before"] = stamp(f / "reel.mp4"), stamp(f / "reel-before.mp4")
-    r["music"] = dict(dict(mode="tune", wish="", start=0), **(r.get("music") or {}), file=(r.get("music") or {}).get("name", "") if film.music_file(f) else "")
+    r["music"] = dict(dict(mode=music_mode(r), wish="", start=0), **(r.get("music") or {}), file=(r.get("music") or {}).get("name", "") if film.music_file(f) else "")
     r["score"] = dict(about=r["score"].get("about", ""), fits=r["score"].get("beats") == beats) if r.get("score") else None
     r["seconds"] = round(film.timing(r)[0] * sum(film.timing(r)[1]), 1) if r["lines"] else 0
     r["busy"] = {j["what"]: k for k, j in jobs.items() if j["reel"] == rid and j["state"] == "running"}
@@ -249,7 +250,7 @@ def view(rid):
 
 # ---------- background work ----------
 def start(rid, what, work):
-    title = f"{rid} · {action()}" if rid != "_styles" else action()
+    title = f"{rid} · {action()}" if not rid.startswith("_") else action()
     with lock:
         for k, j in jobs.items():
             if j["reel"] == rid and j["what"] == what and j["state"] == "running":
@@ -643,6 +644,40 @@ def translate(rid):
     return start(rid, "translate", work)
 
 
+# ---------- quote ideas for today ----------
+def quotes_file(day):
+    return REELS / ".quotes" / f"{day.isoformat()}.json"
+
+
+@app.get("/api/quotes")
+def todays_quotes():
+    """Today's quote ideas if they were found already, else items None."""
+    day = quotes.today()
+    p = quotes_file(day)
+    return jsonify(json.loads(p.read_text(encoding="utf-8")) if p.exists() else dict(day=day.isoformat(), items=None))
+
+
+@app.post("/api/quotes")
+def find_quotes():
+    """Quotes from free quote-of-the-day sites, scored by Claude for how good a reel story each can become. Kept for the day."""
+    def work(j):
+        day, s = quotes.today(), settings()
+        made = [film.load(p.parent) for p in sorted(REELS.glob("*/reel.json"), key=lambda p: p.stat().st_mtime)]
+        made = [r for r in made if r.get("quote", "").strip()]
+        j["text"] = "Looking for today's quotes"
+        cands, notes = quotes.gather(day, [r["quote"] for r in made], desklog.say)
+        desklog.say(f"{len(cands)} quotes to score")
+        j["text"] = f"Claude is scoring {len(cands)} quotes"
+        ask = (lambda prompt, schema, search=False, timeout=900: makers.ask_claude(prompt, schema, s["claude_model"], timeout)) if makers.claude_bin() else asker(s)
+        items = quotes.score(cands, day, s["page_name"], [f"{r.get('title') or 'Untitled'}: {r['quote']}" for r in made], ask)
+        top = [q for q in items if not q["drop"]][:3]
+        desklog.say("Best: " + " | ".join(f"{q['score']} {q['text'][:50]}" for q in top))
+        out = quotes_file(day)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write(out, json.dumps(dict(day=day.isoformat(), items=items, notes=notes, made=time.time()), ensure_ascii=False, indent=1))
+    return start("_quotes", "quotes", work)
+
+
 def set_aside(f, i, clip_only=False):
     """Move a replaced picture to old/ instead of deleting it."""
     for p in (None if clip_only else film.picture_path(f, i), film.clip_path(f, i)):
@@ -846,7 +881,7 @@ def make_film(rid):
     def work(j):
         j.update(text="Getting the pictures ready for Claude", began=time.time())
         composer = None
-        if (r.get("music") or {}).get("mode") == "story":                       # the music is written while others plan the acting
+        if music_mode(r) == "story":                                             # the music is written while others plan the acting
             who, wrong = desklog.current(), []
 
             def write_music():
@@ -871,6 +906,11 @@ def make_film(rid):
     return start(rid, "film", work)
 
 
+def music_mode(r):
+    """Where the music comes from. Music written for the story unless the reel chose otherwise, or Claude isn't installed."""
+    return (r.get("music") or {}).get("mode") or ("story" if makers.claude_bin() else "tune")
+
+
 def compose(rid, change=False):
     """Claude writes the music of this reel. change: start from the music there is now."""
     s, r = settings(), film.load(folder(rid))
@@ -890,7 +930,7 @@ def new_music(rid):
 
     def work(j):
         r = film.load(f)
-        mode = (r.get("music") or {}).get("mode", "tune")
+        mode = music_mode(r)
         if mode == "file" and not film.music_file(f):
             raise Problem("Choose a music file first.")
         if mode == "story":

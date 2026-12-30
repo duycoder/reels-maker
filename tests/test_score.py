@@ -74,7 +74,11 @@ def make(seconds):
     subprocess.run([film.ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=white:s=108x192:r=30:d={seconds}", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={seconds}", "-shortest", str(f / "reel.mp4")], check=True)
 
 
-assert c.get(u).get_json()["music"]["mode"] == "tune", "other reels keep the simple tune until you choose"
+real, makers.claude_bin = makers.claude_bin, lambda: "claude"
+assert c.get(u).get_json()["music"]["mode"] == "story", "music written for the story unless you choose other music"
+makers.claude_bin = lambda: None
+assert c.get(u).get_json()["music"]["mode"] == "tune", "no Claude: the simple tune"
+makers.claude_bin = real
 c.put(u, json={"music": {"mode": "story", "wish": "Only piano."}}, headers=H)
 assert "Make the video first" in job("/music")
 make(3)
