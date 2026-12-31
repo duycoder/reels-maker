@@ -241,8 +241,8 @@ def view(rid):
     if r.get("vi"):
         r["vi"]["stale"] = r["vi"].get("of") != makers.story_key(r) if r["lines"] else True
     r["video"], r["video_before"] = stamp(f / "reel.mp4"), stamp(f / "reel-before.mp4")
-    r["music"] = dict(dict(mode=music_mode(r), wish="", start=0), **(r.get("music") or {}), file=(r.get("music") or {}).get("name", "") if film.music_file(f) else "")
-    r["score"] = dict(about=r["score"].get("about", ""), fits=r["score"].get("beats") == beats) if r.get("score") else None
+    r["music"] = dict(dict(mode=music_mode(r), wish="", start=0, keep=False), **(r.get("music") or {}), file=(r.get("music") or {}).get("name", "") if film.music_file(f) else "")
+    r["score"] = dict(about=r["score"].get("about", ""), wish=r["score"].get("wish", ""), fits=r["score"].get("beats") == beats) if r.get("score") else None
     r["seconds"] = round(film.timing(r)[0] * sum(film.timing(r)[1]), 1) if r["lines"] else 0
     r["busy"] = {j["what"]: k for k, j in jobs.items() if j["reel"] == rid and j["state"] == "running"}
     return r
@@ -484,6 +484,8 @@ def put_reel(rid):
                 m["wish"] = str(b["music"]["wish"])[:2000]
             if "start" in b["music"]:
                 m["start"] = max(0.0, float(b["music"]["start"] or 0))
+            if "keep" in b["music"]:
+                m["keep"] = bool(b["music"]["keep"])
         for k in ("title", "characters", "post", "page_name", "credit", "quote", "idea"):
             if k in b:
                 r[k] = str(b[k])
@@ -881,13 +883,16 @@ def make_film(rid):
     def work(j):
         j.update(text="Getting the pictures ready for Claude", began=time.time())
         composer = None
-        if music_mode(r) == "story":                                             # the music is written while others plan the acting
+        sc, keep = r.get("score") or {}, (r.get("music") or {}).get("keep") and (r.get("score") or {}).get("scenes")
+        if music_mode(r) == "story" and keep and sc.get("beats") == film.timing(r)[1]:
+            desklog.say("Keeping the music you chose")
+        elif music_mode(r) == "story":                                           # the music is written while others plan the acting
             who, wrong = desklog.current(), []
 
             def write_music():
                 desklog.tag(who)
                 try:
-                    compose(rid)
+                    compose(rid, fit=bool(keep))
                 except Exception as e:
                     wrong.append(e)
             composer = threading.Thread(target=write_music, daemon=True)
@@ -911,13 +916,26 @@ def music_mode(r):
     return (r.get("music") or {}).get("mode") or ("story" if makers.claude_bin() else "tune")
 
 
-def compose(rid, change=False):
-    """Claude writes the music of this reel. change: start from the music there is now."""
+def compose(rid, change=False, fit=False):
+    """Claude writes the music of this reel. change: start from the music there is now. fit: the music you kept, fitted to scenes that got longer or shorter."""
     s, r = settings(), film.load(folder(rid))
     b, beats = film.timing(r)
-    now = r.get("score") if change and (r.get("score") or {}).get("beats") == beats else None
-    got = makers.write_score(r, beats, b, lambda p, schema: makers.ask_claude(p, schema, s["claude_model"], timeout=900), ((r.get("music") or {}).get("wish") or "").strip(), now)
-    save(rid, lambda r: r.update(score=got))
+    now = r.get("score") if fit or change and (r.get("score") or {}).get("beats") == beats else None
+    wish = ((r.get("music") or {}).get("wish") or "").strip()
+    if fit:
+        desklog.say("The scenes changed length: Claude fits the music you kept to them")
+        sent = "Keep this same music: the same theme, chords, instruments and feeling in every scene. Only fit it to the new scene lengths." + (" Also: " + wish if wish else "")
+    else:
+        sent = wish
+        if wish:
+            desklog.say(f"Your comment goes to Claude: {short(wish)}")
+    got = makers.write_score(r, beats, b, lambda p, schema: makers.ask_claude(p, schema, s["claude_model"], timeout=900), sent, now)
+
+    def keep(r):
+        r["score"] = dict(got, wish=wish or ((r.get("score") or {}).get("wish", "") if now else ""))     # a change without a new comment still carries the last one
+        if wish and (r.get("music") or {}).get("wish", "").strip() == wish:        # used: the box is empty for the next comment (unless you typed a new one meanwhile)
+            r["music"]["wish"] = ""
+    save(rid, keep)
     desklog.say(f"Music written: {got['about']}")
 
 

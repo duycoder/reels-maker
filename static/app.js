@@ -466,10 +466,20 @@ function drawMusic() {
     new Option('File nhạc của tôi · My own file', 'file', false, m.mode === 'file'),
     new Option('Nhạc đơn giản · Simple tune', 'tune', false, m.mode === 'tune'))
   const parts = [how]
+  let wish = null
+  const label = () => m.mode === 'story' && wish?.value.trim() ? 'Soạn lại theo góp ý · Remake with my comment' : m.mode === 'story' ? 'Soạn nhạc mới · New music' : 'Dùng nhạc này · Use this music'
+  const go = el('button', { title: 'Only the music changes. The pictures are not drawn again.', onclick: safely(async () => { if (m.mode === 'story') await api(R(), 'PUT', { music: { wish: wish.value } }); makeFilm(null, '/music') }) })
+  const relabel = () => { go.textContent = label(); go.className = m.mode === 'story' && wish?.value.trim() ? 'main' : '' }
   if (m.mode === 'story') {
-    const wish = el('textarea', { rows: 2, value: m.wish, disabled: busy, ariaLabel: 'How it should sound', placeholder: 'Muốn nhạc thế nào? Ví dụ: buồn hơn, chỉ piano, im lặng ở chữ Sorry', onchange: () => { m.wish = wish.value; safely(() => api(R(), 'PUT', { music: { wish: wish.value } }))() } })
-    parts.push(wish)
+    wish = el('textarea', { id: 'musicwish', rows: 2, value: m.wish, disabled: busy, placeholder: 'Ví dụ: buồn hơn, chỉ piano, im lặng ở chữ Sorry · e.g. sadder, only piano', oninput: relabel,
+      onkeydown: e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !go.disabled) go.click() },
+      onchange: () => { m.wish = wish.value; safely(() => api(R(), 'PUT', { music: { wish: wish.value } }))() } })
+    parts.push(el('label', { htmlFor: 'musicwish', textContent: 'Góp ý cho Claude · Your comment for the music' }), wish,
+      el('p', { className: 'hint', textContent: 'Nút bên dưới gửi góp ý này cho Claude khi soạn lại. The button below sends this comment to Claude.' }))
+    if (reel.score?.wish) parts.push(el('p', { className: 'hint lastwish' }, el('b', { textContent: 'Góp ý lần trước · Last comment: ' }), '“' + reel.score.wish + '”'))
     if (reel.score?.about) parts.push(el('p', { className: 'hint about', lang: 'vi', textContent: reel.score.about }))
+    if (reel.score) parts.push(el('label', { className: 'keep', title: 'Make it again then draws the video anew but keeps this music. If a scene got longer or shorter, Claude only fits the music to it.' },
+      el('input', { type: 'checkbox', checked: !!m.keep, disabled: busy, onchange: e => set({ keep: e.target.checked }) }), ' Giữ nhạc này khi làm lại video · Keep this music when making the video again'))
   }
   if (m.mode === 'file') {
     const pick = el('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: safely(async () => { const f = new FormData(); f.append('file', pick.files[0]); reel = await api(R() + '/music/file', 'POST', f); drawMusic() }) })
@@ -479,8 +489,9 @@ function drawMusic() {
   }
   const ready = reel.video && (m.mode !== 'file' || m.file)
   parts.push(el('div', { className: 'row' },
-    el('button', { textContent: m.mode === 'story' ? 'Soạn nhạc mới · New music' : 'Dùng nhạc này · Use this music', disabled: busy || !ready, title: 'Only the music changes. The pictures are not drawn again.', onclick: safely(async () => { if (m.mode === 'story') await api(R(), 'PUT', { music: { wish: $('#music textarea').value } }); makeFilm(null, '/music') }) }),
+    Object.assign(go, { disabled: busy || !ready }),
     ...reel.video_before ? [el('button', { className: 'quiet', textContent: '↶ Nhạc trước đó · Earlier music', disabled: busy, onclick: safely(async () => { reel = await api(R() + '/music/back', 'POST', {}); drawVideo() }) })] : []))
+  relabel()
   box.replaceChildren(...parts)
 }
 function showLog() {
@@ -542,7 +553,7 @@ function bar() {
   if (errors.film) return say(errors.film.message, main('Try again', () => makeFilm()))
   const k = marked().length, warn = k ? ` ${plural(k, 'picture')} still ${k === 1 ? 'has' : 'have'} Gemini’s marker.` : ''
   if (!reel.video) return say('Claude plans how the characters and the words move, then the app renders the video. It usually takes 5 to 15 minutes.' + warn, main('Make the video with Claude', () => makeFilm()))
-  const again = 'Runs everything again: Claude plans the movement and writes new music, then the video is drawn. Your story and pictures stay.'
+  const again = `Runs everything again: Claude plans the movement${reel.music.mode === 'story' && reel.music.keep && reel.score ? ', your music stays' : reel.music.mode === 'story' ? ' and writes new music' : ''}, then the video is drawn. Your story and pictures stay.`
   say('Your video is ready.' + warn, ...reel.music.mode !== 'tune' ? [] : [el('button', { textContent: 'Try another tune', onclick: safely(async () => { change({ seed: Math.floor(Math.random() * 9973) }); makeFilm() }) })], Object.assign(main('Make it again', () => makeFilm()), { title: again }))
 }
 function progress(text, done, total) {

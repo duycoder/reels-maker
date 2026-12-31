@@ -43,6 +43,14 @@ assert abs(score.loudness(x) + 16) < .5, score.loudness(x)
 assert db(4, 6) > db(0, 4) + 3, "the peak is louder"
 assert db(11, 12) < db(4, 6) - 30, "and a silence is silent"
 
+# comic scene sounds only with comic music
+heard, real = [], score.tune.small_sounds
+score.tune.small_sounds = lambda lines, *a, **k: heard.append([l["sound"] for l in lines]) or real(lines, *a, **k)
+for cartoon in (False, True):
+    score.compose([dict(beats=4, sound="laugh"), dict(beats=4, sound="steps")], .5, 1, tmp / "s.wav", plan=dict(cartoon=cartoon, scenes=[scene(1), scene(2)]))
+assert heard == [["none", "steps"], ["laugh", "steps"]], heard
+score.tune.small_sounds = real
+
 # ---------- in the app ----------
 c, H, asked = app.app.test_client(), {"X-Reel-Desk": "1"}, []
 shutil.copytree(ROOT / "reels" / "braver-in-diapers", tmp / "reels" / "love")
@@ -90,7 +98,8 @@ before = (f / "reel.mp4").read_bytes()
 assert not job("/music")
 assert "THE MUSIC THERE IS NOW" in asked[-1], "a change starts from the music there is"
 v = c.get(u).get_json()
-assert v["score"] == dict(about="Nhạc buồn.", fits=True) and (f / "reel-before.mp4").read_bytes() == before and np.abs(score.decode(f / "reel.mp4")).max() > .2
+assert v["music"]["wish"] == "" and v["score"]["wish"] == "Only piano.", "a comment that was used: shown as the last one, the box empty for the next"
+assert v["score"] == dict(about="Nhạc buồn.", wish="Only piano.", fits=True) and (f / "reel-before.mp4").read_bytes() == before and np.abs(score.decode(f / "reel.mp4")).max() > .2
 c.post(u + "/music/back", json={}, headers=H)
 assert (f / "reel.mp4").read_bytes() == before, "back to the music before"
 
@@ -108,6 +117,15 @@ did = []
 app.direct, app.brief, app.render = lambda *a: did.append("acting"), lambda f: f, lambda *a: did.append("drawing")
 assert not job("/film") and did == ["acting", "drawing"] and len(asked) == count + 1 and "THE MUSIC THERE IS NOW" not in asked[-1], (did, len(asked) - count)
 assert not (f / "reel-before.mp4").exists(), "the old sound belongs to the old pictures"
+# keep this music: Make it again doesn't write new music, unless the scenes changed length, then it only fits it
+c.put(u, json={"music": {"keep": True}}, headers=H)
+count = len(asked)
+assert not job("/film") and len(asked) == count and c.get(u).get_json()["music"]["keep"], "the music you kept stays"
+r0 = json.loads((f / "reel.json").read_text(encoding="utf-8"))
+r0["lines"][0]["seconds"] = 4 if film.length(r0["lines"][0]) != 4 else 8
+(f / "reel.json").write_text(json.dumps(r0), encoding="utf-8")
+assert not job("/film") and len(asked) == count + 1 and "THE MUSIC THERE IS NOW" in asked[-1] and "Only fit it to the new scene lengths" in asked[-1], "longer scenes: the kept music is fitted"
+c.put(u, json={"music": {"keep": False}}, headers=H)
 makers.ask_claude = lambda *a, **k: (_ for _ in ()).throw(makers.Problem("Claude is away"))
 assert not job("/film"), "no new music is no reason to lose the video"
 shutil.rmtree(tmp)

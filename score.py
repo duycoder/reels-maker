@@ -22,6 +22,9 @@ KINDS = {"": (0, 4, 7), "m": (0, 3, 7), "7": (0, 4, 7, 10), "m7": (0, 3, 7, 10),
          "sus4": (0, 5, 7), "sus2": (0, 2, 7), "7sus4": (0, 5, 7, 10), "6": (0, 4, 7, 9), "m6": (0, 3, 7, 9), "dim": (0, 3, 6), "dim7": (0, 3, 6, 9), "m7b5": (0, 3, 6, 10), "aug": (0, 4, 8), "9": (0, 4, 7, 10, 14)}
 
 
+SILLY = {"laugh"}                               # scene sounds only for comic music: the laugh is a clarinet going wah-wah
+
+
 class ScoreError(ValueError):
     pass
 
@@ -332,7 +335,8 @@ def compose(lines, b, seed, out, plan=None, track=None, start=0.0):
         plan = read(plan, beats)
         music, ticks, cartoon = play(plan, beats, b, seed), plan["ticks"], plan["cartoon"]
     music = master(music)
-    small = tune.small_sounds([dict(l, pops=l.get("pops", []) if ticks else [], hits=l.get("hits", []) if cartoon else [k for k in l.get("hits", []) if k[1] in ("whoosh", "swish")]) for l in lines], seed, b, pops=ticks)
+    small = tune.small_sounds([dict(l, pops=l.get("pops", []) if ticks else [], sound=l.get("sound", "none") if cartoon or l.get("sound") not in SILLY else "none",
+                                    hits=l.get("hits", []) if cartoon else [k for k in l.get("hits", []) if k[1] in ("whoosh", "swish")]) for l in lines], seed, b, pops=ticks)
     x = music + small[:n] * .55
     fade = min(int(1.6 * SR), n)
     x[-fade:] *= np.cos(np.linspace(0, np.pi / 2, fade))[:, None]

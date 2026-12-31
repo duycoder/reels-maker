@@ -671,7 +671,7 @@ WHAT YOU WRITE, FOR EVERY SCENE
 
 FOR THE WHOLE PIECE
 - ticks: how loud the small tick is that sounds as each word of a caption appears. 0 none, 1 full. In a sad or tender story 0; in a funny one 0.6 to 1.
-- cartoon: true if comic sounds (boing, plink) may be heard. false in a sad story.
+- cartoon: true if comic sounds may be heard (boing, plink, a clarinet laugh, a slide whistle). false in a sad or serious story, and whenever the page owner doesn't want silly sounds, horns, trumpets or whistles.
 - about: two or three plain sentences in Vietnamese for the page owner, who isn't a musician: how the music moves through the story, naming the scenes where something changes. No note or chord names.
 
 Before you answer, sing the tune through in your head from the first scene to the last. Fix any scene whose chords don't add up, any two scenes that sound alike, and any note that clashes."""
